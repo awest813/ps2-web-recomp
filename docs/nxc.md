@@ -63,6 +63,26 @@ by ear (music, voices, streaming).
   `tools/emsdk` on first use.
 - **wgpu-native 29.0.1.1** for Windows; `scripts/fetch_wgpu.sh` downloads the
   GNU-ABI build into `third_party/wgpu-native`.
+- **Python 3 with tkinter** for the launcher; the python.org installer includes
+  it.
+
+## Launcher
+
+`scripts\launcher.cmd` (or `python scripts\launcher.py`) opens a small window
+that lists the ports in `games/`, shows which have a native and a browser
+build, and takes a new disc through the same `port.sh` flow.
+
+- **Add disc...** picks an ISO, CHD, BIN/CUE, ZIP or 7z. The port name is
+  guessed from the file name and can be edited before building.
+- **Port / Build** runs the pipeline in the window and streams its output.
+  Clear "Also build the browser page" to pass `--native-only`.
+- **Play native** starts `ps2run.exe` with the disc, memory card and
+  `--window`; its log lands in `games/<name>/native.log`.
+- **Play in browser** starts `serve.py` on a free port, opens the page, and
+  **Stop server** shuts it down.
+
+`python scripts\launcher.py --list` prints the ports and their build state
+without opening a window.
 
 ## Build
 
@@ -170,3 +190,5 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
   `scripts/fetch_wgpu.sh` — Windows paths, `.chd` input, emsdk without a POSIX
   shell environment, `press.txt`.
 - `scripts/port-windows.cmd`, `scripts/play.bat` — one-command build and play.
+- `scripts/launcher.py`, `scripts/launcher.cmd` — the launcher and disc picker:
+  list ports, build, play natively, or serve the page.

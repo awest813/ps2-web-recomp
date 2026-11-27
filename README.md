@@ -69,6 +69,14 @@ scripts\port-windows.cmd mygame "My Game.iso"
 
 `docs/nxc.md` walks through a complete Windows and browser port of Namco × Capcom, including the Windows-specific pieces (Win32 WebGPU surface, `wgpu_native.dll`, WASAPI audio, `.chd` input).
 
+The launcher lists the ports in `games/`, takes a new disc image and starts either build without typing commands:
+
+```bat
+scripts\launcher.cmd
+```
+
+or `python3 scripts/launcher.py` on Linux and macOS. It shows which ports have a native and a browser build, streams the build output, and can start the native runner or `serve.py` and open the page.
+
 `port.sh` takes a disc image (an ISO, a `.chd`, a CD dumped as BIN and CUE, or a ZIP or 7z archive holding one) and does the whole job. A `.chd` is unpacked with `chdman` from the MAME tools; CD images with 2352-byte sectors are turned into an ISO on the way, so the BIN/CUE pair needs no converting by hand. It reads the boot program named in the disc's `SYSTEM.CNF`, translates its machine code to C++, and then runs the game headless a few times. Static analysis cannot see every function a game reaches through pointers, so each run writes down the addresses it could not find, the script adds them as entry points and translates again, until a run gets through without new ones. The same runs record the vector unit microprograms the game uploads, which are compiled ahead of time as well. Last it builds the page into `build/web-mygame` and the native runner into `build/native-mygame`. God of War II goes from ISO to page in three and a half minutes on an 8-core laptop.
 
 The exploring runs press start and then cross every five seconds, which gets most games through their title screens, and put an empty memory card in slot 1 the way the page does, so they follow the path a player takes. `--press 900:cross` replaces that with your own inputs and `--frames` sets how long each run lasts. Frames from the last run land in `games/mygame/shots`, which is the quickest way to see how far a new game gets. `scripts/build_web.sh mygame` rebuilds only the page.
