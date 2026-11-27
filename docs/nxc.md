@@ -54,8 +54,9 @@ by ear (music, voices, streaming).
   ```sh
   pacman -S --needed mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake \
       mingw-w64-clang-x86_64-ninja mingw-w64-clang-x86_64-SDL2 \
-      mingw-w64-clang-x86_64-zlib python unzip pkgconf make
+      mingw-w64-clang-x86_64-zlib python unzip pkgconf make diffutils
   ```
+  `diffutils` is for `scripts/regress.sh`, which compares runs with `diff`.
 - **chdman** from the MAME tools. `scripts/port.sh` looks for
   `tools/mame/chdman.exe` next to the repository, then `chdman` on `PATH`, so
   set `CHDMAN` if yours is elsewhere.

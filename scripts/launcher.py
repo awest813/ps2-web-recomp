@@ -497,6 +497,7 @@ def run_gui(open_settings: bool = False) -> int:
             tools_menu = tk.Menu(bar, tearoff=False)
             tools_menu.add_command(label="Settings...", accelerator="Ctrl+,", command=self.open_settings)
             tools_menu.add_separator()
+            tools_menu.add_command(label="Open game log", command=self.open_game_log)
             tools_menu.add_command(label="Refresh", command=self.refresh)
             bar.add_cascade(label="Tools", menu=tools_menu)
 
@@ -517,9 +518,15 @@ def run_gui(open_settings: bool = False) -> int:
                 f"Repository: {ROOT}",
             )
 
+        def open_game_log(self) -> None:
+            if not self.current:
+                self._say("Select a game first.")
+                return
+            self.open_path(GAMES / self.current / "native.log")
+
         def open_path(self, path: Path) -> None:
             if not path.exists():
-                self.messagebox.showinfo("No folder yet", f"{path} does not exist yet.")
+                self.messagebox.showinfo("Not there yet", f"{path} does not exist yet.")
                 return
             try:
                 if IS_WINDOWS:
@@ -529,7 +536,7 @@ def run_gui(open_settings: bool = False) -> int:
                 else:
                     subprocess.Popen(["xdg-open", str(path)])
             except OSError as error:
-                self.messagebox.showerror("Cannot open the folder", str(error))
+                self.messagebox.showerror("Cannot open it", str(error))
 
         def open_settings(self) -> None:
             existing = getattr(self, "settings_dialog", None)

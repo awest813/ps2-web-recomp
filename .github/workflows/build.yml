@@ -1,0 +1,38 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the toolchain
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang
+      - name: Build the recompilers and the runtime
+        run: |
+          source scripts/cxx.sh
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}"
+          ninja -C build eerecomp vurecomp ps2runtime
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+      - name: Build the recompilers and the runtime
+        run: |
+          source scripts/cxx.sh
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}"
+          ninja -C build eerecomp vurecomp ps2runtime
