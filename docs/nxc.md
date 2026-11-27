@@ -80,9 +80,14 @@ build, and takes a new disc through the same `port.sh` flow.
   `--window`; its log lands in `games/<name>/native.log`.
 - **Play in browser** starts `serve.py` on a free port, opens the page, and
   **Stop server** shuts it down.
+- **Tools → Settings...** (or Ctrl+,) sets fullscreen, widescreen 16:9 (with
+  `patches.txt` when the port has one), the software renderer, mute,
+  single-threaded play (debugging), the browser port, auto-open, and quick
+  `-O1` builds. The choices are kept in `games/.launcher.json`.
 
 `python scripts\launcher.py --list` prints the ports and their build state
-without opening a window.
+without opening a window, and `--settings` starts with the settings dialog
+open.
 
 ## Build
 

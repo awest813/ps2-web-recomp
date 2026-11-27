@@ -42,18 +42,39 @@ DISC_TYPES = [
 DEFAULT_PORT = 8620
 STATE_FILE = GAMES / ".launcher.json"
 
+DEFAULT_SETTINGS = {
+    "fullscreen": False,
+    "widescreen": False,
+    "software_renderer": False,
+    "mute": False,
+    "single_thread": False,
+    "quick_build": False,
+    "server_port": DEFAULT_PORT,
+    "open_browser": True,
+}
+
 
 def load_state() -> dict:
     try:
-        return json.loads(STATE_FILE.read_text())
+        raw = json.loads(STATE_FILE.read_text())
     except (OSError, ValueError):
-        return {}
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    settings = dict(DEFAULT_SETTINGS)
+    saved = raw.get("settings")
+    if isinstance(saved, dict):
+        for key, value in saved.items():
+            if key in settings and isinstance(value, type(settings[key])):
+                settings[key] = value
+    last_dir = raw.get("last_dir")
+    return {"last_dir": last_dir if isinstance(last_dir, str) else "", "settings": settings}
 
 
 def save_state(state: dict) -> None:
     try:
         GAMES.mkdir(parents=True, exist_ok=True)
-        STATE_FILE.write_text(json.dumps(state))
+        STATE_FILE.write_text(json.dumps(state, indent=2))
     except OSError:
         pass
 
@@ -172,9 +193,11 @@ def msys_root() -> Path | None:
     return None
 
 
-def port_command(name: str, disc: Path, build_web: bool) -> tuple[list[str] | None, dict]:
+def port_command(name: str, disc: Path, build_web: bool, quick: bool = False) -> tuple[list[str] | None, dict]:
     """How to run scripts/port.sh here, or (None, {}) when it cannot be found."""
     flags = [] if build_web else ["--native-only"]
+    if quick:
+        flags.append("--quick")
     if not IS_WINDOWS:
         return (["bash", str(ROOT / "scripts" / "port.sh"), name, str(disc), *flags], dict(os.environ))
     msys = msys_root()
@@ -185,6 +208,40 @@ def port_command(name: str, disc: Path, build_web: bool) -> tuple[list[str] | No
         script += " " + " ".join(flags)
     env = dict(os.environ, MSYSTEM="CLANG64")
     return ([str(msys / "usr" / "bin" / "bash.exe"), "-lc", script], env)
+
+
+def native_args(name: str, settings: dict) -> list[str]:
+    """The ps2run command line for a game, or an empty list when it is not built."""
+    runner = native_runner(name)
+    elf = elf_for(name)
+    if not runner.exists() or elf is None:
+        return []
+    args = [
+        str(runner),
+        elf.relative_to(ROOT).as_posix(),
+        "--disc",
+        disc_image(name).relative_to(ROOT).as_posix(),
+        "--memcard",
+        (GAMES / name / "card.ps2").relative_to(ROOT).as_posix(),
+        "--fullscreen" if settings.get("fullscreen") else "--window",
+    ]
+    if settings.get("widescreen"):
+        args.append("--widescreen")
+    patches = GAMES / name / "patches.txt"
+    if patches.exists():
+        args += ["--patches", patches.relative_to(ROOT).as_posix()]
+    return args
+
+
+def native_env(settings: dict) -> dict:
+    env = dict(os.environ)
+    if settings.get("software_renderer"):
+        env["PS2_SDL_RENDERER"] = "1"
+    if settings.get("mute"):
+        env["PS2_SPU2_MUTE"] = "1"
+    if settings.get("single_thread"):
+        env["PS2_ONE_THREAD"] = "1"
+    return env
 
 
 def free_port(preferred: int = DEFAULT_PORT) -> int:
@@ -205,7 +262,7 @@ def no_window() -> int:
 # ---------------------------------------------------------------------- GUI
 
 
-def run_gui() -> int:
+def run_gui(open_settings: bool = False) -> int:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
@@ -235,6 +292,7 @@ def run_gui() -> int:
             self.progress_running = False
             self.events: queue.Queue = queue.Queue()
             self.state = load_state()
+            self.settings = self.state["settings"]
 
             self._style(ttk)
             self._build(tk, ttk, filedialog, messagebox)
@@ -257,6 +315,7 @@ def run_gui() -> int:
         def _build(self, tk, ttk, filedialog, messagebox) -> None:
             self.filedialog = filedialog
             self.messagebox = messagebox
+            self._menu(tk)
 
             top = ttk.Frame(self, padding=(14, 12, 14, 6))
             top.pack(fill="x")
@@ -264,7 +323,7 @@ def run_gui() -> int:
             ttk.Label(top, text="launcher and disc picker", style="Hint.TLabel").pack(side="left", padx=(12, 0))
             ttk.Button(top, text="Add disc...", command=self.add_disc).pack(side="right")
             ttk.Button(top, text="Refresh", command=self.refresh).pack(side="right", padx=(0, 6))
-            ttk.Button(top, text="Open folder", command=self.open_folder).pack(side="right", padx=(0, 6))
+            ttk.Button(top, text="Open folder", command=lambda: self.open_path(ROOT)).pack(side="right", padx=(0, 6))
 
             # packed before the expanding body so the packer leaves room for it
             self.status = ttk.Label(self, text="Select a game, or add a disc image to port. Double-click a game to play.",
@@ -410,16 +469,120 @@ def run_gui() -> int:
         def add_disc(self) -> None:
             self.browse_disc()
 
-        def open_folder(self) -> None:
+        def _menu(self, tk) -> None:
+            bar = tk.Menu(self)
+            file_menu = tk.Menu(bar, tearoff=False)
+            file_menu.add_command(label="Add disc...", accelerator="Ctrl+O", command=self.add_disc)
+            file_menu.add_separator()
+            file_menu.add_command(label="Open games folder", command=lambda: self.open_path(GAMES))
+            file_menu.add_command(label="Open build folder", command=lambda: self.open_path(BUILDS))
+            file_menu.add_separator()
+            file_menu.add_command(label="Quit", command=self._close)
+            bar.add_cascade(label="File", menu=file_menu)
+
+            tools_menu = tk.Menu(bar, tearoff=False)
+            tools_menu.add_command(label="Settings...", accelerator="Ctrl+,", command=self.open_settings)
+            tools_menu.add_separator()
+            tools_menu.add_command(label="Refresh", command=self.refresh)
+            bar.add_cascade(label="Tools", menu=tools_menu)
+
+            help_menu = tk.Menu(bar, tearoff=False)
+            help_menu.add_command(label="About", command=self.about)
+            bar.add_cascade(label="Help", menu=help_menu)
+
+            self.config(menu=bar)
+            self.bind("<Control-o>", lambda _event: self.add_disc())
+            self.bind("<Control-comma>", lambda _event: self.open_settings())
+
+        def about(self) -> None:
+            self.messagebox.showinfo(
+                "About",
+                "PS2 Web Recomp launcher\n\n"
+                "Lists the ports in games/, builds one from a disc image, and starts the "
+                "native runner or the browser page.\n\n"
+                f"Repository: {ROOT}",
+            )
+
+        def open_path(self, path: Path) -> None:
+            if not path.exists():
+                self.messagebox.showinfo("No folder yet", f"{path} does not exist yet.")
+                return
             try:
                 if IS_WINDOWS:
-                    os.startfile(str(ROOT))
+                    os.startfile(str(path))
                 elif sys.platform == "darwin":
-                    subprocess.Popen(["open", str(ROOT)])
+                    subprocess.Popen(["open", str(path)])
                 else:
-                    subprocess.Popen(["xdg-open", str(ROOT)])
+                    subprocess.Popen(["xdg-open", str(path)])
             except OSError as error:
                 self.messagebox.showerror("Cannot open the folder", str(error))
+
+        def open_settings(self) -> None:
+            dialog = tk.Toplevel(self)
+            dialog.title("PS2 Web Recomp - settings")
+            dialog.transient(self)
+            dialog.resizable(False, False)
+            dialog.grab_set()
+
+            native = ttk.LabelFrame(dialog, text="Native player", padding=10)
+            native.pack(fill="x", padx=12, pady=(12, 6))
+            toggles = [
+                ("fullscreen", "Start fullscreen"),
+                ("widescreen", "Widescreen 16:9 (applies patches.txt when the port has one)"),
+                ("software_renderer", "Software renderer (PS2_SDL_RENDERER=1)"),
+                ("mute", "Mute audio"),
+                ("single_thread", "Single-threaded (slow, for debugging)"),
+            ]
+            native_vars: dict[str, tk.BooleanVar] = {}
+            for key, label in toggles:
+                var = tk.BooleanVar(value=bool(self.settings[key]))
+                native_vars[key] = var
+                ttk.Checkbutton(native, text=label, variable=var).pack(anchor="w", pady=2)
+
+            browser = ttk.LabelFrame(dialog, text="Browser player", padding=10)
+            browser.pack(fill="x", padx=12, pady=6)
+            port_row = ttk.Frame(browser)
+            port_row.pack(anchor="w", pady=2)
+            ttk.Label(port_row, text="Port").pack(side="left")
+            port_var = tk.StringVar(value=str(self.settings["server_port"]))
+            ttk.Spinbox(port_row, from_=1024, to=65535, textvariable=port_var, width=8).pack(side="left", padx=(8, 0))
+            browser_var = tk.BooleanVar(value=bool(self.settings["open_browser"]))
+            ttk.Checkbutton(browser, text="Open the browser automatically", variable=browser_var).pack(anchor="w", pady=2)
+
+            builds = ttk.LabelFrame(dialog, text="Builds", padding=10)
+            builds.pack(fill="x", padx=12, pady=6)
+            quick_var = tk.BooleanVar(value=bool(self.settings["quick_build"]))
+            ttk.Checkbutton(builds, text="Quick build: -O1 game code (builds sooner, runs slower)",
+                            variable=quick_var).pack(anchor="w", pady=2)
+
+            def save() -> None:
+                try:
+                    port = int(port_var.get())
+                    if not 1024 <= port <= 65535:
+                        raise ValueError
+                except ValueError:
+                    self.messagebox.showerror("Port", "Choose a port between 1024 and 65535.", parent=dialog)
+                    return
+                for key, var in native_vars.items():
+                    self.settings[key] = var.get()
+                self.settings["server_port"] = port
+                self.settings["open_browser"] = browser_var.get()
+                self.settings["quick_build"] = quick_var.get()
+                save_state(self.state)
+                dialog.destroy()
+                self._say("Settings saved.")
+
+            buttons = ttk.Frame(dialog)
+            buttons.pack(fill="x", padx=12, pady=(6, 12))
+            ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
+            ttk.Button(buttons, text="Save", command=save).pack(side="right", padx=(0, 8))
+
+            dialog.bind("<Escape>", lambda _event: dialog.destroy())
+            dialog.bind("<Return>", lambda _event: save())
+            dialog.update_idletasks()
+            x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog.winfo_width()) // 2)
+            y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_height()) // 3)
+            dialog.geometry(f"+{x}+{y}")
 
         def _set_disc(self, path: Path | None) -> None:
             """Show a disc path, shortened to the repository when it is inside it."""
@@ -470,7 +633,7 @@ def run_gui() -> int:
                     "Choose a different port name to port this disc.\n\nContinue anyway?",
                 ):
                     return
-            command, env = port_command(name, disc, self.web_var.get())
+            command, env = port_command(name, disc, self.web_var.get(), self.settings["quick_build"])
             if command is None:
                 self.messagebox.showerror(
                     "MSYS2 not found",
@@ -495,23 +658,15 @@ def run_gui() -> int:
             if elf is None:
                 self.messagebox.showerror("No executable", f"Cannot find the game executable for {name}.")
                 return
-            disc = disc_image(name)
             log_path = GAMES / name / "native.log"
-            args = [
-                str(runner),
-                elf.relative_to(ROOT).as_posix(),
-                "--disc",
-                disc.relative_to(ROOT).as_posix(),
-                "--memcard",
-                (GAMES / name / "card.ps2").relative_to(ROOT).as_posix(),
-                "--window",
-            ]
+            args = native_args(name, self.settings)
+            env = native_env(self.settings)
             try:
                 with open(log_path, "wb") as out:
                     out.write(f"{' '.join(args)}\n\n".encode())
                     self.native_proc = subprocess.Popen(
                         args, cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                        creationflags=no_window(),
+                        env=env, creationflags=no_window(),
                     )
             except OSError as error:
                 self.messagebox.showerror("Cannot start", str(error))
@@ -531,7 +686,7 @@ def run_gui() -> int:
             if not page.exists():
                 self.messagebox.showinfo("No web build", f"{name} has no browser build. Rebuild it with Port / Build.")
                 return
-            port = free_port()
+            port = free_port(int(self.settings["server_port"]))
             command = [
                 sys.executable,
                 str(ROOT / "scripts" / "serve.py"),
@@ -546,7 +701,10 @@ def run_gui() -> int:
             self._append(f"\n=== serving {name} on http://localhost:{port}/ ===\n")
             self._say(f"Serving {name} on http://localhost:{port}/ ...")
             self._start_process(command, env, "server")
-            threading.Thread(target=self._open_when_ready, args=(port,), daemon=True).start()
+            if self.settings["open_browser"]:
+                threading.Thread(target=self._open_when_ready, args=(port,), daemon=True).start()
+            else:
+                self._say(f"Serving {name} on http://localhost:{port}/")
 
         def _open_when_ready(self, port: int) -> None:
             deadline = time.monotonic() + 8.0
@@ -664,7 +822,10 @@ def run_gui() -> int:
             self.stop_server()
             self.destroy()
 
-    Launcher().mainloop()
+    launcher = Launcher()
+    if open_settings:
+        launcher.after(250, launcher.open_settings)
+    launcher.mainloop()
     return 0
 
 
@@ -674,6 +835,7 @@ def run_gui() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Launcher and disc picker for this kit's ports.")
     parser.add_argument("--list", action="store_true", help="print the ports in games/ and exit")
+    parser.add_argument("--settings", action="store_true", help="open the settings dialog on start")
     parser.add_argument("--smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -691,16 +853,16 @@ def main() -> int:
         import tkinter as tk
 
         original_mainloop = tk.Tk.mainloop
-        tk.Tk.mainloop = lambda self, *a, **k: self.after(250, self.destroy)
+        tk.Tk.mainloop = lambda self, *a, **k: self.after(700, self.destroy)
         try:
-            run_gui()
+            run_gui(open_settings=True)
         finally:
             tk.Tk.mainloop = original_mainloop
         print("smoke ok")
         return 0
 
     try:
-        return run_gui()
+        return run_gui(open_settings=args.settings)
     except Exception as error:  # keep a double-click failure visible
         try:
             import tkinter as tk
