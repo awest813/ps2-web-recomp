@@ -83,7 +83,8 @@ build, and takes a new disc through the same `port.sh` flow.
 - **Tools → Settings...** (or Ctrl+,) sets fullscreen, widescreen 16:9 (with
   `patches.txt` when the port has one), the software renderer, mute,
   single-threaded play (debugging), the browser port, auto-open, and quick
-  `-O1` builds. The choices are kept in `games/.launcher.json`.
+  `-O1` builds. The choices are kept in `games/.launcher.json`, along with
+  the last disc folder and the window size.
 
 `python scripts\launcher.py --list` prints the ports and their build state
 without opening a window, and `--settings` starts with the settings dialog

@@ -41,6 +41,7 @@ DISC_TYPES = [
 
 DEFAULT_PORT = 8620
 STATE_FILE = GAMES / ".launcher.json"
+WINDOW_GEOMETRY = re.compile(r"^\d+x\d+([+-]\d+[+-]\d+)?$")
 
 DEFAULT_SETTINGS = {
     "fullscreen": False,
@@ -68,7 +69,12 @@ def load_state() -> dict:
             if key in settings and isinstance(value, type(settings[key])):
                 settings[key] = value
     last_dir = raw.get("last_dir")
-    return {"last_dir": last_dir if isinstance(last_dir, str) else "", "settings": settings}
+    window = raw.get("window")
+    return {
+        "last_dir": last_dir if isinstance(last_dir, str) else "",
+        "settings": settings,
+        "window": window if isinstance(window, str) else "",
+    }
 
 
 def save_state(state: dict) -> None:
@@ -157,13 +163,14 @@ def scan_games() -> list[dict]:
         if not entry.is_dir() or entry.name.startswith("."):
             continue
         disc = disc_image(entry.name)
-        if not disc.exists() and boot_program(entry) is None:
+        boot = boot_program(entry)
+        if not disc.exists() and boot is None:
             continue
         found.append(
             {
                 "name": entry.name,
                 "disc": disc,
-                "boot": boot_program(entry),
+                "boot": boot,
                 "native": native_runner(entry.name).exists(),
                 "web": web_page(entry.name).exists(),
             }
@@ -278,7 +285,6 @@ def run_gui(open_settings: bool = False) -> int:
         def __init__(self) -> None:
             super().__init__()
             self.title("PS2 Web Recomp - launcher")
-            self.geometry("1020x660")
             self.minsize(860, 540)
             if IS_WINDOWS:
                 self.option_add("*Font", "{Segoe UI} 10")
@@ -289,10 +295,17 @@ def run_gui(open_settings: bool = False) -> int:
             self.server_proc: subprocess.Popen | None = None
             self.server_port: int | None = None
             self.native_proc: subprocess.Popen | None = None
+            self.server_stopping = False
             self.progress_running = False
             self.events: queue.Queue = queue.Queue()
             self.state = load_state()
             self.settings = self.state["settings"]
+
+            saved_geometry = self.state.get("window")
+            if isinstance(saved_geometry, str) and WINDOW_GEOMETRY.match(saved_geometry):
+                self.geometry(saved_geometry)
+            else:
+                self.geometry("1020x660")
 
             self._style(ttk)
             self._build(tk, ttk, filedialog, messagebox)
@@ -346,6 +359,7 @@ def run_gui(open_settings: bool = False) -> int:
             self.tree.pack(fill="both", expand=True)
             self.tree.bind("<<TreeviewSelect>>", self._selected)
             self.tree.bind("<Double-1>", lambda _event: self.play_native())
+            self.tree.bind("<Return>", lambda _event: self.play_native())
 
             right = ttk.Frame(body, padding=(18, 0, 0, 0))
             right.pack(side="left", fill="both", expand=True)
@@ -518,7 +532,14 @@ def run_gui(open_settings: bool = False) -> int:
                 self.messagebox.showerror("Cannot open the folder", str(error))
 
         def open_settings(self) -> None:
+            existing = getattr(self, "settings_dialog", None)
+            if existing is not None and existing.winfo_exists():
+                existing.lift()
+                existing.focus_set()
+                return
             dialog = tk.Toplevel(self)
+            self.settings_dialog = dialog
+            dialog.bind("<Destroy>", lambda event: setattr(self, "settings_dialog", None) if event.widget is dialog else None)
             dialog.title("PS2 Web Recomp - settings")
             dialog.transient(self)
             dialog.resizable(False, False)
@@ -596,6 +617,9 @@ def run_gui(open_settings: bool = False) -> int:
             self.disc_entry.xview_moveto(1.0)
 
         def _use_disc(self, disc: Path) -> None:
+            if self.build_proc is not None:
+                self._say("A build is running. Wait for it to finish before picking another disc.")
+                return
             self._set_disc(disc)
             self.name_var.set(suggested_name(disc))
             self.boot_var.set("not ported yet")
@@ -720,15 +744,13 @@ def run_gui(open_settings: bool = False) -> int:
         def stop_server(self) -> None:
             if self.server_proc is None:
                 return
+            self.server_stopping = True
             try:
                 self.server_proc.terminate()
             except OSError:
                 pass
-            self._append("=== server stopped ===\n")
-            self._say("Server stopped.")
-            self.server_proc = None
-            self.server_port = None
-            self._set_buttons()
+            self._append("=== stopping the server ===\n")
+            self._say("Stopping the server...")
 
         # -- process plumbing -----------------------------------------
 
@@ -749,7 +771,11 @@ def run_gui(open_settings: bool = False) -> int:
                 )
             except OSError as error:
                 self.events.put(("line", f"cannot start process: {error}\n"))
-                self.events.put((f"{tag}-done", 1))
+                if tag == "build":
+                    self.build_proc = None
+                else:
+                    self.server_proc = None
+                self._set_buttons()
                 return
             if tag == "build":
                 self.build_proc = proc
@@ -762,7 +788,7 @@ def run_gui(open_settings: bool = False) -> int:
             assert proc.stdout is not None
             for line in proc.stdout:
                 self.events.put(("line", line))
-            self.events.put((f"{tag}-done", proc.wait()))
+            self.events.put((f"{tag}-done", (proc, proc.wait())))
 
         def _poll(self) -> None:
             try:
@@ -771,9 +797,12 @@ def run_gui(open_settings: bool = False) -> int:
                     if kind == "line":
                         self._append(value)
                     elif kind == "build-done":
+                        proc, code = value
+                        if proc is not self.build_proc:
+                            continue
                         self.build_proc = None
                         self._set_buttons()
-                        if value == 0:
+                        if code == 0:
                             self._say("Build finished.")
                             name = clean_name(self.name_var.get())
                             self.current = name if name else self.current
@@ -782,12 +811,19 @@ def run_gui(open_settings: bool = False) -> int:
                                 self.tree.selection_set(self.current)
                                 self._selected()
                         else:
-                            self._say(f"Build stopped with exit code {value}. See Progress above.")
+                            self._say(f"Build stopped with exit code {code}. See Progress above.")
                     elif kind == "server-done":
+                        proc, code = value
+                        if proc is not self.server_proc:
+                            continue
                         self.server_proc = None
                         self.server_port = None
                         self._set_buttons()
-                        self._say("Server stopped.")
+                        if self.server_stopping or code == 0:
+                            self._say("Server stopped.")
+                        else:
+                            self._say(f"Server failed with exit code {code}. See Progress above.")
+                        self.server_stopping = False
             except queue.Empty:
                 pass
             except tk.TclError:
@@ -820,6 +856,11 @@ def run_gui(open_settings: bool = False) -> int:
                 except OSError:
                     pass
             self.stop_server()
+            try:
+                self.state["window"] = self.geometry()
+                save_state(self.state)
+            except tk.TclError:
+                pass
             self.destroy()
 
     launcher = Launcher()
