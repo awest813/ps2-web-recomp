@@ -207,7 +207,8 @@ The native runner takes a few options for picture quality; the launcher's
 - `--scale 1|2|3` renders the GS at that multiple of 640x448 (3D and sprites
   alike); `PS2_SCALE` does the same for scripted runs.
 - `--window-scale 1|2|3` opens the window at that multiple of 640x480 (4:3) or
-  640x360 (16:9). The default is 2x, shrunk until it fits 95% of the screen.
+  640x360 (16:9). The default is 2x, shrunk until it fits 95% of the screen;
+  an explicit value is used as given.
 - `--aa` enables the presentation edge anti-aliasing that the browser page
   offers; it smooths 3D edges at the cost of a softer bitmap font.
 - `--widescreen` with the projection `.pnach` gives 16:9.

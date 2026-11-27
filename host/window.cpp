@@ -415,12 +415,14 @@ bool open_window(bool fullscreen) {
 #endif
     const Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | metal | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
     // Prefer an integer multiple of 640x480 (or 640x360) so the picture lands on
-    // whole pixels, and shrink it until it fits the screen.
-    int window_scale = ps2::g_options.window_scale ? static_cast<int>(ps2::g_options.window_scale) : 2;
+    // whole pixels. An explicit --window-scale is honored as given; the default
+    // 2x shrinks until it fits the screen.
+    const bool fit_to_screen = ps2::g_options.window_scale == 0;
+    int window_scale = fit_to_screen ? 2 : static_cast<int>(ps2::g_options.window_scale);
     int width = 640 * window_scale;
     int height = (ps2::g_options.widescreen ? 360 : 480) * window_scale;
     SDL_Rect usable{};
-    if (SDL_GetDisplayUsableBounds(0, &usable) == 0)
+    if (fit_to_screen && SDL_GetDisplayUsableBounds(0, &usable) == 0)
         while (window_scale > 1 && (width > usable.w * 95 / 100 || height > usable.h * 95 / 100)) {
             --window_scale;
             width = 640 * window_scale;
