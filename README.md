@@ -59,7 +59,8 @@ bring-ups.
 
 You need **MSYS2 CLANG64** with clang, CMake, Ninja, SDL2, Python and `unzip`,
 the **MAME tools** for `chdman` if your image is a `.chd`, and **Python 3 with
-tkinter** for the launcher (the python.org installer includes it).
+tkinter** for the launcher (the python.org installer includes it). Install the
+packages in an MSYS2 CLANG64 terminal:
 
 ```bat
 pacman -S --needed mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake ^
