@@ -237,8 +237,9 @@ yourself.
 - **Keyboard:** arrows are the D-pad, `Z`/`X`/`A`/`S` are
   cross/circle/square/triangle, `Q`/`W` are L1/R1, `1`/`2` are L2/R2, `Enter` is
   start, `Backspace` is select, and `I J K L` are the left stick. Natively,
-  `F11` or `Alt+Enter` toggles fullscreen; the page uses `F`. Input is dropped
-  when the window loses focus so a held key cannot stay down.
+  `F11` or `Alt+Enter` toggles fullscreen; the page uses `F`. Keyboard input is
+  dropped when the window loses focus so a held key cannot stay down, and the
+  page releases keys and touches on blur.
 - **Gamepad:** SDL controllers natively and Gamepad API controllers in the page.
   Face buttons and the D-pad map to the PS2 pad, the shoulders to L1/R1, the
   analog triggers to pressure-sensitive L2/R2, and both sticks pass through with
