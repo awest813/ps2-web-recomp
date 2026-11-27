@@ -2,10 +2,21 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 here="$ROOT/scripts"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) EXE=.exe ;;
+  *) EXE= ;;
+esac
+if [ -z "${PYTHON:-}" ]; then
+  for c in python3 python; do
+    if command -v "$c" > /dev/null 2>&1; then PYTHON=$c; break; fi
+  done
+fi
+[ -n "${PYTHON:-}" ] || { echo "no python3 or python on PATH" >&2; exit 1; }
+abspath() { realpath "$1" 2> /dev/null || printf '%s' "$1"; }
 
 usage() {
   cat <<'EOF'
-usage: scripts/port.sh <name> <game.iso | game.bin | game.cue | game.zip | game.7z> [options]
+usage: scripts/port.sh <name> <game.iso | game.bin | game.cue | game.chd | game.zip | game.7z> [options]
 
 Turns a PS2 disc image you own into a browser build in build/web-<name> and a
 native one in build/native-<name>. It reads the boot program named in
@@ -15,8 +26,9 @@ compiles the vector unit programs those runs recorded and builds both.
 
 options:
   --frames N         frames per exploring run (default 3600)
-  --press F:BUTTON   input for the exploring runs, repeatable; the default
-                     presses start at frame 300 and cross every 300 frames
+  --press F:BUTTON   input for the exploring runs, repeatable; without it,
+                     games/<name>/press.txt is used when it exists, otherwise
+                     start at frame 300 and cross every 300 frames
   --rounds N         exploring runs at most (default 8)
   --no-explore       translate and build without running the game
   --native-only      skip the browser build and the Emscripten SDK it needs
@@ -47,27 +59,34 @@ while [ $# -gt 0 ]; do
     --no-explore) explore=0 ;;
     --native-only) web=0 ;;
     --quick) game_flags="-O1" ;;
-    --pnach) pnach+=("$(realpath "$2")"); shift ;;
+    --pnach) pnach+=("$(abspath "$2")"); shift ;;
     --pnach-section) pnach=(--section "$2" "${pnach[@]}"); shift ;;
-    --state) state="$(realpath "$2")"; shift ;;
+    --state) state="$(abspath "$2")"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
+game="$ROOT/games/$name"
+if [ ${#presses[@]} -eq 0 ] && [ -f "$game/press.txt" ]; then
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    if [ -n "$line" ]; then presses+=(--press "$line"); fi
+  done < "$game/press.txt"
+fi
 if [ ${#presses[@]} -eq 0 ]; then
   presses=(--press 300:start)
   for ((f = 600; f < frames; f += 300)); do presses+=(--press "$f:cross"); done
 fi
 
-game="$ROOT/games/$name"
 generated="$ROOT/generated/$name"
 native="$ROOT/build/native-$name"
 tools="$ROOT/build/tools"
 export EMSDK="${EMSDK:-$ROOT/tools/emsdk}"
 setup=()
 [ "$web" = 1 ] || setup=(--native-only)
-if { [ "$web" = 1 ] && [ ! -f "$EMSDK/emsdk_env.sh" ]; } || [ ! -x "$tools/eerecomp" ] || [ ! -x "$tools/vurecomp" ]; then "$here/setup.sh" "${setup[@]}"; fi
+if { [ "$web" = 1 ] && [ ! -f "$EMSDK/upstream/emscripten/emcc" ] && [ ! -f "$EMSDK/upstream/emscripten/emcc.exe" ]; } || [ ! -x "$tools/eerecomp$EXE" ] || [ ! -x "$tools/vurecomp$EXE" ]; then "$here/setup.sh" "${setup[@]}"; fi
 mkdir -p "$game/disc" "$game/vu1" "$game/shots" "$generated"
 
 echo "== [1/6] disc"
@@ -76,53 +95,63 @@ if [ -e "$iso" ]; then
   echo "already in place"
 else
   case "${source_path,,}" in
-    *.zip|*.bin|*.cue|*.img) python3 -I "$here/disc.py" iso "$source_path" "$iso" ;;
+    *.zip|*.bin|*.cue|*.img) "$PYTHON" -I "$here/disc.py" iso "$source_path" "$iso" ;;
     *.7z) 7z e -so -r "$source_path" '*.iso' > "$iso" ;;
-    *) ln -s "$(realpath "$source_path")" "$iso" ;;
+    *.chd)
+      chdman="${CHDMAN:-}"
+      if [ -z "$chdman" ]; then
+        for c in chdman "$ROOT/../tools/mame/chdman.exe" "$ROOT/tools/mame/chdman.exe"; do
+          if [ -x "$c" ] || command -v "$c" > /dev/null 2>&1; then chdman="$c"; break; fi
+        done
+      fi
+      [ -n "$chdman" ] || { echo "a .chd needs chdman from the MAME tools; set CHDMAN to it" >&2; exit 1; }
+      "$chdman" extractdvd -f -i "$(abspath "$source_path")" -o "$iso" > /dev/null
+      ;;
+    *) ln -s "$(abspath "$source_path")" "$iso" 2> /dev/null || cp "$source_path" "$iso" ;;
   esac
 fi
-python3 -I "$here/disc.py" extract "$iso" "$game/disc" SYSTEM.CNF > /dev/null
+"$PYTHON" -I "$here/disc.py" extract "$iso" "$game/disc" SYSTEM.CNF > /dev/null
 boot=$(sed -n 's/^BOOT2 *= *//p' "$game/disc/SYSTEM.CNF" | tr -d '\r')
 program=${boot#*\\}
 program=${program%;*}
 [ -n "$program" ] || { echo "SYSTEM.CNF names no BOOT2 program" >&2; exit 1; }
-python3 -I "$here/disc.py" extract "$iso" "$game/disc" "$program" > /dev/null
+"$PYTHON" -I "$here/disc.py" extract "$iso" "$game/disc" "$program" > /dev/null
 echo "boots $boot"
-echo "PCSX2 patch files for it end in _$(python3 -I "$here/pnach.py" crc "$game/disc/$program").pnach"
+echo "PCSX2 patch files for it end in _$("$PYTHON" -I "$here/pnach.py" crc "$game/disc/$program").pnach"
 
 echo "== [2/6] executable"
 elf="$game/disc/$program"
 if [ -f "$game/core.elf" ]; then
   elf="$game/core.elf"
 else
-  core=$(python3 -I "$here/disc.py" list "$iso" | awk '($4 == "CORE.GT3" || $4 == "CORE.GT4") && !core { core = $4 } END { if (core) print core }')
+  core=$("$PYTHON" -I "$here/disc.py" list "$iso" | awk '($4 == "CORE.GT3" || $4 == "CORE.GT4") && !core { core = $4 } END { if (core) print core }')
   if [ -n "$core" ]; then
-    python3 -I "$here/disc.py" extract "$iso" "$game/disc" "$core" > /dev/null
-    python3 -I "$here/gt4_core.py" "$game/disc/$core" "$game/core.elf" > /dev/null
+    "$PYTHON" -I "$here/disc.py" extract "$iso" "$game/disc" "$core" > /dev/null
+    "$PYTHON" -I "$here/gt4_core.py" "$game/disc/$core" "$game/core.elf" > /dev/null
     elf="$game/core.elf"
   fi
 fi
 rm -rf "$game/patched" "$game/patches.txt"
 if [ ${#pnach[@]} -gt 0 ]; then
   mkdir -p "$game/patched"
-  python3 -I "$here/pnach.py" apply "$elf" "$game/patched/$(basename "$elf")" "$game/patches.txt" "${pnach[@]}"
+  "$PYTHON" -I "$here/pnach.py" apply "$elf" "$game/patched/$(basename "$elf")" "$game/patches.txt" "${pnach[@]}"
   elf="$game/patched/$(basename "$elf")"
 fi
 echo "${elf#$ROOT/}"
 modules=()
 if grep -qE 'SNR2|xff2' "$elf"; then
-  python3 -I "$here/disc.py" modules "$iso" "$game/modules"
+  "$PYTHON" -I "$here/disc.py" modules "$iso" "$game/modules"
   modules=(--modules "$game/modules")
 fi
 overlays=()
 # games/<name>/windows.txt lists code areas a loader fills past the executable
 extra_windows=()
 [ -f "$game/windows.txt" ] && extra_windows=(--extra "$game/windows.txt")
-if windows=$(python3 -I "$here/windows.py" list "$elf" "${extra_windows[@]}") && [ -n "$windows" ]; then
+if windows=$("$PYTHON" -I "$here/windows.py" list "$elf" "${extra_windows[@]}") && [ -n "$windows" ]; then
   mkdir -p "$game/overlays"
   overlays=(--overlays "$game/overlays")
   echo "code windows the game rewrites: $(echo "$windows" | tr '\n' ' ')"
-  python3 -I "$here/windows.py" disc "$elf" "$iso" "$game/overlays"
+  "$PYTHON" -I "$here/windows.py" disc "$elf" "$iso" "$game/overlays"
 fi
 
 # games/<name>/templates: code the game links to another address in each image
@@ -130,7 +159,7 @@ fi
 templates=()
 [ -d "$game/templates" ] && templates=(--templates "$game/templates")
 
-translate() { "$tools/eerecomp" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "${templates[@]}" --out "$generated" | tail -1; }
+translate() { "$tools/eerecomp$EXE" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "${templates[@]}" --out "$generated" | tail -1; }
 
 echo "== [3/6] machine code to C++"
 touch "$game/entries.txt"
@@ -162,20 +191,20 @@ if [ "$explore" = 1 ]; then
     build_native
     rm -f "$game/misses.txt" "$game/explore.ps2" "$game/explore_ram.bin"
     if [ -n "$state" ] && [ -f "$card" ]; then cp "$card" "$game/explore.ps2"; fi
-    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
+    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU_RECORD="$game/vu1" "$native/ps2run$EXE" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
       "${start[@]}" --frames "$frames" "${presses[@]}" --frames-dir "$game/shots" --frame-every 300 > "$game/explore.log" 2>&1 || true
     captured=0
     if [ ${#overlays[@]} -gt 0 ] && [ -f "$game/explore_ram.bin" ]; then
       # games/<name>/seed_pointers: handlers called mid-function through pointers (MGS3) cost a run each
       if [ -f "$game/seed_pointers" ] && [ -f "$game/windows.txt" ] && grep -q 'missing code' "$game/explore.log"; then
-        python3 -I "$here/seed_pointers.py" "$game/explore_ram.bin" "$game/windows.txt" "$game/misses.txt" --extra "$game/seed_pointers" > /dev/null
+        "$PYTHON" -I "$here/seed_pointers.py" "$game/explore_ram.bin" "$game/windows.txt" "$game/misses.txt" --extra "$game/seed_pointers" > /dev/null
       fi
-      captured=$(python3 -I "$here/windows.py" capture "$elf" "$game/explore_ram.bin" "${extra_windows[@]}" "$game/overlays" "$game/misses.txt" | grep -c '^captured' || true)
+      captured=$("$PYTHON" -I "$here/windows.py" capture "$elf" "$game/explore_ram.bin" "${extra_windows[@]}" "$game/overlays" "$game/misses.txt" | grep -c '^captured' || true)
       # functions of a new image reached only through pointers would cost a run each
-      [ "$captured" -gt 0 ] && python3 -I "$here/seed_windows.py" "$game/overlays" "$game/entries.txt" > /dev/null
+      [ "$captured" -gt 0 ] && "$PYTHON" -I "$here/seed_windows.py" "$game/overlays" "$game/entries.txt" > /dev/null
     fi
     reason=$(sed -n 's/^\[ee\] halted: //p' "$game/explore.log" | head -1)
-    added=$(python3 -I - "$game/entries.txt" "$game/misses.txt" <<'EOF'
+    added=$("$PYTHON" -I - "$game/entries.txt" "$game/misses.txt" <<'EOF'
 import os, sys
 entries, misses = sys.argv[1], sys.argv[2]
 def token(t):
@@ -201,7 +230,7 @@ fi
 
 echo "== [5/6] vector unit programs"
 if compgen -G "$game/vu1/*.bin" > /dev/null; then
-  "$tools/vurecomp" "$game/vu1" "$generated" | tail -1
+  "$tools/vurecomp$EXE" "$game/vu1" "$generated" | tail -1
 else
   echo "none recorded, the native runner interprets them and the page compiles them on the fly"
 fi
@@ -213,10 +242,10 @@ if [ "$web" = 1 ]; then
 fi
 echo
 if [ "$web" = 1 ]; then
-  printf 'Done. Serve it with:  python3 scripts/serve.py %q %q --game %q\n' "build/web-$name" "games/$name/disc.iso" "games/$name"
+  printf 'Done. Serve it with:  %s scripts/serve.py %q %q --game %q\n' "$PYTHON" "build/web-$name" "games/$name/disc.iso" "games/$name"
   echo "and open http://localhost:8620/"
   echo "--game keeps the code and VU1 programs the page meets untranslated; run port.sh again to translate them"
 fi
-play=$(printf '%q %q --disc %q --window' "build/native-$name/ps2run" "${elf#$ROOT/}" "games/$name/disc.iso")
+play=$(printf '%q %q --disc %q --window' "build/native-$name/ps2run$EXE" "${elf#$ROOT/}" "games/$name/disc.iso")
 [ -f "$game/patches.txt" ] && play="$play --patches $(printf '%q' "games/$name/patches.txt")"
 echo "Play it natively:  $play"

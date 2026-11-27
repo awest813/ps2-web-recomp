@@ -13,5 +13,7 @@
 *.ppm
 *.wav
 __pycache__/
+.DS_Store
+Thumbs.db
 
 /third_party/wgpu-native/

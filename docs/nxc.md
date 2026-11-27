@@ -1,0 +1,172 @@
+# Namco × Capcom (TransGen Final-A) — Windows and Web port
+
+This is the working bring-up of *Namco × Capcom* (Japan, SLPS-25505) with the
+TransGen Final-A English translation, recompiled with this kit for **Windows
+native** and **WebAssembly**.
+
+The disc image and the generated C++ are game-derived. Keep them on your own
+machine; do not publish them.
+
+## What works
+
+- Boots from the translated `SLPS_255.05` (ELF CRC32 `9536E111`).
+- Namco / Monolith Soft / TransGen splash screens.
+- Title screen and the full prologue (3D backgrounds, sprites, translated
+  dialogue).
+- The opening MPEG-2 movie through the IPU, with its subtitles and letterbox.
+- The in-game tutorial and battle map: unit panels, HP/MP/AP, action order,
+  cursor and the translated tutorial text.
+- IOP reboot through `IOPRP270.IMG`, and all eleven shipped IOP modules load:
+  `SIO2MAN`, `PADMAN`, `MCMAN`, `MCSERV`, `NGYCDVD`, `LIBSD`, `MODHSYN`,
+  `MODMIDI`, `MODDELAY`, `NGYHSYN`, `NGYSND`.
+- No unhandled EE syscalls and no missing IOP libraries in the runs so far.
+- Software GS renderer on Windows, WebGPU presentation on Windows and in the
+  browser.
+- Web build runs in Chromium with WebGPU and streams the disc with range
+  requests.
+
+Long-run notes live in `docs/namco-x-capcom-audit.md`.
+
+## Validation so far
+
+- 18,000 frames (5 minutes of game time) headless with the software renderer:
+  88.5 billion EE cycles, **no missing entry points**, sprites, 3D backgrounds
+  and dialogue all correct.
+- The prologue runs through to the in-game **tutorial and battle map**: unit
+  stats, action order, HP/MP/AP panels and the tutorial text all render.
+- The **opening movie** plays in the windowed build with subtitles and
+  letterbox (`games/nxc/movie_win/`).
+- Windowed native run: `[gpu] AMD Radeon(TM) Graphics`,
+  `[window] presenting through WebGPU`, 11,424 submits and 11,746 raster
+  passes in 240 frames.
+- Web build in Chromium: WebGPU adapter `amd rdna-3`, `videoEffectsAvailable`,
+  GS primitives increasing, **60.1 fps** once the opening movie hands over to
+  the title, with audio draining at ~85 ms queued. The worklet-less audio
+  fallback also keeps the clock running when `AudioWorklet` cannot load.
+
+Still to check by playing, not by tooling: a full battle, save/load, and audio
+by ear (music, voices, streaming).
+
+## Prerequisites (Windows)
+
+- **MSYS2 CLANG64** with `clang`, `cmake`, `ninja`, `SDL2`, `python`, `unzip`.
+  A portable copy in `tools/msys64` works; the scripts also accept `C:\msys64`.
+  ```sh
+  pacman -S --needed mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake \
+      mingw-w64-clang-x86_64-ninja mingw-w64-clang-x86_64-SDL2 \
+      mingw-w64-clang-x86_64-zlib python unzip pkgconf make
+  ```
+- **chdman** from the MAME tools. `scripts/port.sh` looks for
+  `tools/mame/chdman.exe` next to the repository, then `chdman` on `PATH`, so
+  set `CHDMAN` if yours is elsewhere.
+- **Emscripten 6.0.11** for the web build. `scripts/setup.sh` installs it into
+  `tools/emsdk` on first use.
+- **wgpu-native 29.0.1.1** for Windows; `scripts/fetch_wgpu.sh` downloads the
+  GNU-ABI build into `third_party/wgpu-native`.
+
+## Build
+
+From the repository root:
+
+```bat
+scripts\port-windows.cmd nxc "C:\path\to\Namco x Capcom (Japan) (T-En by TransGen Final Version A).chd"
+```
+
+Options are the ones `scripts/port.sh` documents; the useful ones here:
+
+- `--native-only` skips the web build.
+- `--quick` builds the translated game code with `-O1` (faster builds, slower
+  game).
+- `--frames N` and `--press F:BUTTON` change the exploration run. A fresh
+  checkout has no `games/nxc/press.txt`; when one exists and no `--press` is
+  given, it is used instead of the default press script. This game confirms
+  with **circle**, not cross, so a working run looks like
+  `--press 1300:start --press 1700:circle --press 2000:circle ...`.
+- `--pnach FILE` applies a PCSX2 patch file (for example the widescreen cheat
+  for `SLPS_255.05`).
+
+The pipeline writes:
+
+```
+generated/nxc/          translated EE units and compiled VU1 programs
+build/native-nxc/       ps2run.exe, SDL2.dll, wgpu_native.dll
+build/web-nxc/          ps2web.html, .js, .wasm, .data
+games/nxc/              disc.iso, disc/SLPS_255.05, press.txt, entries.txt, vu1/
+```
+
+`games/`, `generated/`, `build/`, `tools/` and `third_party/wgpu-native/` are
+gitignored: they hold the disc image and game-derived output. The per-game
+config in `games/nxc` (`entries.txt`, `press.txt`, `widescreen.pnach`) is
+written on your machine too. `entries.txt` is what the exploring runs learn;
+keep it between runs or the port re-derives it.
+
+## Play natively
+
+```bat
+scripts\play.bat
+```
+
+or directly:
+
+```bat
+build\native-nxc\ps2run.exe games\nxc\disc\SLPS_255.05 ^
+  --disc games\nxc\disc.iso --memcard games\nxc\card.ps2 --window
+```
+
+`--memcard` both keeps saves and stops the "Memory Card is not inserted"
+prompt from appearing on every new-game start.
+
+The log should contain `[window] presenting through WebGPU` and the GPU name.
+Set `PS2_SDL_RENDERER=1` to force the software renderer.
+
+Keys: arrows = d-pad, `Z` = cross, `X` = circle, `A` = square, `S` = triangle,
+`Q`/`W` = L1/R1, `1`/`2` = L2/R2, `Enter` = start, `Backspace` = select.
+Controllers and rumble work through SDL.
+
+## Play in the browser
+
+```bat
+python scripts\serve.py build/web-nxc games/nxc/disc.iso --game games/nxc
+```
+
+Open <http://localhost:8620/> in a Chromium browser with WebGPU. Add `?copy=1`
+to force the 2D canvas presentation path, or `?nocard=1` to hide the memory
+card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
+
+## Known issues
+
+- **The opening movie** decodes through the IPU and plays correctly in the
+  windowed build. A headless run captured with `--frames-dir` writes black
+  movie frames; that is a capture-timing artifact, not the player. The IPU also
+  logs `[ipu] bad code in command 0x28010000` once early on and recovers.
+- **Audio** goes through Namco's own `NGYHSYN`/`NGYSND` modules on top of
+  `LIBSD`. The native build opens the output through WASAPI at 48 kHz stereo;
+  the modules load and run, and the movie's audio/video sync is right. Judge
+  music, voices and streaming by ear.
+- **Browser audio** prefers `AudioWorklet` and falls back to a
+  `ScriptProcessorNode` when the worklet cannot load, so a browser without a
+  usable worklet still runs at the right speed instead of stalling on the audio
+  ring.
+- **Input timing**: the title waits for a button press; the exploration press
+  script starts at frame 1300. If a run stops on the title screen, pass later
+  frames with `--press F:start` / `--press F:circle`.
+- Widescreen is not applied by default. The two projection patches for
+  `SLPS_255.05` are:
+  ```
+  patch=1,EE,0048e604,word,3f400000
+  patch=1,EE,0048fbe4,word,3f400000
+  ```
+  Save them as a `.pnach` and pass it with `--pnach FILE` together with
+  `--widescreen`.
+
+## Layout of the port
+
+- `runtime/src/gs/gpu/gpu.cpp` — Win32 `WGPUSurfaceSourceWindowsHWND` surface.
+- `runtime/include/ps2/system.hpp`, `runtime/src/gs/gpu/gpu.hpp` — `Win32`
+  window/surface kinds.
+- `host/window.cpp` — SDL SysWM to HWND, Windows CPU/memory stats.
+- `CMakeLists.txt` — Windows wgpu import library, DLL and SDL2 copies, `psapi`.
+- `scripts/port.sh`, `scripts/setup.sh`, `scripts/build_web.sh`,
+  `scripts/fetch_wgpu.sh` — Windows paths, `.chd` input, emsdk without a POSIX
+  shell environment, `press.txt`.
+- `scripts/port-windows.cmd`, `scripts/play.bat` — one-command build and play.

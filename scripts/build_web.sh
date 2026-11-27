@@ -15,7 +15,20 @@ if [ ! -f "$elf" ]; then
 fi
 mkdir -p "$out"
 printf '%s\n' "$boot" > "$out/boot.txt"
-source "$emsdk/emsdk_env.sh" > /dev/null 2>&1
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        # emsdk on Windows has no emsdk_env.sh; point at the native wrappers directly
+        export EM_CONFIG="$emsdk/.emscripten"
+        for d in "$emsdk"/node/*/ "$emsdk"/python/*/; do
+            if [ -d "$d" ]; then PATH="$d:$PATH"; fi
+        done
+        PATH="$emsdk/upstream/emscripten:$PATH"
+        export PATH
+        ;;
+    *)
+        source "$emsdk/emsdk_env.sh" > /dev/null 2>&1
+        ;;
+esac
 emcmake cmake -S "$here" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DPS2_GENERATED="$here/generated/$game" -DPS2_WEB_ELF="$elf" -DPS2_WEB_BOOT_FILE="$out/boot.txt" \
     -DPS2_WEB_PATCHES="$([ -f "$here/games/$game/patches.txt" ] && echo "$here/games/$game/patches.txt")"

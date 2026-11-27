@@ -1,11 +1,25 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+
 #include "window.hpp"
 
 #include "ps2/system.hpp"
 
 #include <SDL.h>
 #include <SDL_syswm.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#else
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <SDL_metal.h>
 #include <mach/mach.h>
@@ -113,6 +127,13 @@ bool attach_gpu() {
         target.kind = ps2::WindowTarget::Wayland;
         target.display = info.info.wl.display;
         target.surface = info.info.wl.surface;
+        break;
+#endif
+#if defined(SDL_VIDEO_DRIVER_WINDOWS)
+    case SDL_SYSWM_WINDOWS:
+        target.kind = ps2::WindowTarget::Win32;
+        target.display = info.info.win.hinstance;
+        target.window = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(info.info.win.window));
         break;
 #endif
     default: return false;
@@ -288,24 +309,38 @@ void pace() {
 }
 
 double process_cpu_seconds() {
+#ifdef _WIN32
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) return 0.0;
+    const auto ticks = [](const FILETIME &t) {
+        return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | static_cast<std::uint64_t>(t.dwLowDateTime);
+    };
+    return static_cast<double>(ticks(kernel) + ticks(user)) / 1e7;
+#else
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     return static_cast<double>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + static_cast<double>(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
+#endif
 }
 
 double resident_mb() {
-#ifdef __APPLE__
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters), sizeof counters)) return 0.0;
+    return static_cast<double>(counters.WorkingSetSize) / (1024.0 * 1024.0);
+#elif defined(__APPLE__)
     mach_task_basic_info_data_t task{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&task), &count) != KERN_SUCCESS) return 0.0;
     return static_cast<double>(task.resident_size) / (1024.0 * 1024.0);
-#endif
+#else
     long pages = 0, resident = 0;
     if (std::FILE *f = std::fopen("/proc/self/statm", "r")) {
         if (std::fscanf(f, "%ld %ld", &pages, &resident) != 2) resident = 0;
         std::fclose(f);
     }
     return static_cast<double>(resident) * static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
+#endif
 }
 
 void show_speed() {
@@ -388,6 +423,9 @@ bool open_window(bool fullscreen) {
     if (g_audio) {
         SDL_PauseAudioDevice(g_audio, 0);
         ps2::set_audio_sink(queue_audio);
+        std::fprintf(stderr, "[audio] %s, %d Hz, %d channels\n", SDL_GetCurrentAudioDriver(), have.freq, have.channels);
+    } else {
+        std::fprintf(stderr, "[audio] no output device: %s\n", SDL_GetError());
     }
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         if (SDL_IsGameController(i)) open_pad(i);

@@ -612,14 +612,61 @@ class Output extends AudioWorkletProcessor {
 registerProcessor('ps2-output', Output);`;
 
 let audio = null, node = null;
+// Pulls the emulator's audio ring on the main thread. Used when AudioWorklet
+// cannot load (some browsers hang or have no audio service), so the game keeps
+// a real-time clock and stays audible wherever Web Audio works at all.
+function startScriptAudio() {
+  node = audio.createScriptProcessor(2048, 0, 2);
+  let left = 0, right = 0;
+  node.onaudioprocess = (event) => {
+    const outLeft = event.outputBuffer.getChannelData(0);
+    const outRight = event.outputBuffer.getChannelData(1);
+    const base = Module._ps2web_audio_ring();
+    const ring = new Uint32Array(Module.HEAPU8.buffer, base, 4);
+    const capacity = ring[2];
+    const samples = new Int16Array(Module.HEAPU8.buffer, base + 16, capacity * 2);
+    const mask = capacity - 1;
+    const write = Atomics.load(ring, 0);
+    let read = Atomics.load(ring, 1);
+    for (let i = 0; i < outLeft.length; ++i) {
+      if (read !== write) {
+        const at = (read & mask) * 2;
+        left = samples[at] / 32768;
+        right = samples[at + 1] / 32768;
+        read = (read + 1) >>> 0;
+      } else {
+        left *= 0.995;
+        right *= 0.995;
+      }
+      outLeft[i] = left;
+      outRight[i] = right;
+    }
+    Atomics.store(ring, 1, read);
+    Atomics.store(ring, 3, 1);
+  };
+  node.connect(audio.destination);
+}
+
 async function startAudio() {
   audio = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
-  await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSource], { type: 'application/javascript' })));
-  node = new AudioWorkletNode(audio, 'ps2-output', {
-    outputChannelCount: [2],
-    processorOptions: { buffer: Module.HEAPU8.buffer, base: Module._ps2web_audio_ring() },
-  });
-  node.connect(audio.destination);
+  let worklet;
+  try {
+    worklet = audio.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSource], { type: 'application/javascript' })));
+  } catch (error) {
+    worklet = Promise.reject(error);
+  }
+  const timeout = new Promise((resolve, reject) => setTimeout(() => reject(new Error('AudioWorklet did not load')), 2500));
+  try {
+    await Promise.race([worklet, timeout]);
+    if (node) return;
+    node = new AudioWorkletNode(audio, 'ps2-output', {
+      outputChannelCount: [2],
+      processorOptions: { buffer: Module.HEAPU8.buffer, base: Module._ps2web_audio_ring() },
+    });
+    node.connect(audio.destination);
+  } catch (error) {
+    if (!node) startScriptAudio();
+  }
 }
 
 const keys = new Set();
@@ -1211,7 +1258,12 @@ document.getElementById('start').addEventListener('click', async () => {
   }
   canvas.focus();
   fitCanvas();
-  await startAudio();
+  // Audio is not a prerequisite to run: a browser with no usable output device, or
+  // an AudioWorklet that never finishes loading, must not leave the page black.
+  await Promise.race([
+    startAudio().catch((error) => note('Audio unavailable: ' + (error && error.message || error))),
+    new Promise((resolve) => setTimeout(resolve, 2000)),
+  ]);
   statusEl.textContent = 'Running, ' + Module.gpuInfo;
   Module.running = true;
   setStateBusy(false);
