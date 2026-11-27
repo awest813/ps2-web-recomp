@@ -13,9 +13,10 @@ Disc: `Namco x Capcom (Japan) (T-En by TransGen Final Version A).chd`
 > at 60 fps with WebGPU. The game boots through the splash screens, the
 > opening movie, the title, the 3D prologue, its dialogue and the in-game
 > tutorial/battle map. See `docs/nxc.md` for build and play instructions and
-> for the remaining validation items (a full battle, saves, audio by ear).
-> The phases below are the pre-work plan, kept for the reasoning; where they
-> say "recommended" or give estimates, the status above is what happened.
+> for the remaining validation items (a full battle, saves, the right music
+> and voices). The phases below are the pre-work plan, kept for the reasoning;
+> where they say "recommended" or give estimates, the status above is what
+> happened.
 
 Assumption: “windows/wrb” means **Windows native (`ps2run.exe`) plus Web/WebAssembly (browser)** targets. If “wrb” means something else, the Windows/Web split below still applies but the packaging phase changes.
 

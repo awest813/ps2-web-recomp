@@ -44,8 +44,14 @@ Long-run notes live in `docs/namco-x-capcom-audit.md`.
   the title, with audio draining at ~85 ms queued. The worklet-less audio
   fallback also keeps the clock running when `AudioWorklet` cannot load.
 
-Still to check by playing, not by tooling: a full battle, save/load, and audio
-by ear (music, voices, streaming).
+- **Audio**: `PS2_DUMP_AUDIO` over 5,000 frames wrote 83 s of 48 kHz stereo with
+  an 85% peak and ~10% RMS (80% of samples non-zero), so the music and the
+  movie are really being generated, not just the output device being opened.
+- `scripts/regress.sh record nxc` and a replay of it agree on this machine,
+  frame digests included.
+
+Still to check by playing, not by tooling: a full battle, the game's own
+save/load, and whether the music, voices and streaming are the right ones.
 
 ## Prerequisites (Windows)
 
