@@ -172,9 +172,12 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
 - **Tutorial page**: the "Game Tutorial" page (`L1 Back` / `R1 Next` /
   `○ Forward` / `× Stop`) is the current blocker before the first battle. A
   ten-minute windowed run stayed on it. The game polls pad 0 every frame and the
-  SIO2 trace shows it receiving the scripted cross, start and circle bytes, and
-  it issues no IPU commands there, so the page is live 3D rather than a movie
-  and it ignores the input on its own. A real pad has not been tried.
+  SIO2 trace shows it receiving the scripted cross, start and circle bytes, so
+  it is not waiting on input: its main thread sits in a loop reading IPU_CTRL
+  (0x10002010) while an IPU command (`0x40000008`) stalls partway through the
+  stream. Ending that command by hand lets the game issue the next ones, but the
+  decode never completes, so the page never advances. The opening PSS movie
+  decodes, so this stream hits a case the IPU decoder does not handle.
 - **Video**: the opening movie and the tutorial video play in the windowed
   build. A headless frame capture (`--frames-dir`) is unreliable for them: the
   movie comes out black and the tutorial repeats one frame, so use the window
