@@ -168,10 +168,11 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
 
 ## Known issues
 
-- **The opening movie** decodes through the IPU and plays correctly in the
-  windowed build. A headless run captured with `--frames-dir` writes black
-  movie frames; that is a capture-timing artifact, not the player. The IPU also
-  logs `[ipu] bad code in command 0x28010000` once early on and recovers.
+- **Video**: the opening movie and the tutorial video play in the windowed
+  build. A headless frame capture (`--frames-dir`) is unreliable for them: the
+  movie comes out black and the tutorial repeats one frame, so use the window
+  to judge motion. The IPU logs `[ipu] bad code in command 0x28010000` once
+  early on and recovers.
 - **Audio** goes through Namco's own `NGYHSYN`/`NGYSND` modules on top of
   `LIBSD`. The native build opens the output through WASAPI at 48 kHz stereo;
   the modules load and run, and the movie's audio/video sync is right. Judge
@@ -191,6 +192,18 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
   ```
   Save them as a `.pnach` and pass it with `--pnach FILE` together with
   `--widescreen`.
+
+## Development notes
+
+`PS2_BUILD_TESTS=ON` builds the synthetic runtime tests on Windows and four of
+the five pass. `gt3_core` shells out to `bash`, which resolves to WSL's bash on
+Windows and hangs; run the tests on Linux, or put MSYS2's bash first on
+`PATH`. The `build` workflow builds `eerecomp`, `vurecomp` and `ps2runtime` on
+Linux and Windows and does not run the tests.
+
+`scripts/regress.sh` works on MSYS2 once `diffutils` is installed; it records
+cycle counts and frame digests for a headless run and compares later runs with
+them.
 
 ## Layout of the port
 
