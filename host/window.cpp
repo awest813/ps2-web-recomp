@@ -75,6 +75,7 @@ SDL_Window *g_window = nullptr;
 SDL_Renderer *g_renderer = nullptr;
 SDL_Texture *g_texture = nullptr;
 SDL_AudioDeviceID g_audio = 0;
+bool g_focused = true;
 // the keyboard drives the first controller port along with the first game controller, a second one is player 2
 SDL_GameController *g_pads[2] = {};
 std::uint32_t g_tex_w = 0, g_tex_h = 0;
@@ -142,8 +143,14 @@ bool attach_gpu() {
 }
 
 std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
-    const int v = SDL_GameControllerGetAxis(pad, a);
-    return static_cast<std::uint8_t>(std::clamp((v + 32768) >> 8, 0, 255));
+    const int raw = SDL_GameControllerGetAxis(pad, a);
+    // Rest the stick in the middle instead of passing its drift through, then
+    // rescale the rest of the travel so the full range still reaches 0 and 255.
+    constexpr int kDeadzone = 4096;
+    if (std::abs(raw) <= kDeadzone) return 0x80;
+    const int magnitude = (std::abs(raw) - kDeadzone) * 32767 / (32767 - kDeadzone);
+    const int scaled = raw < 0 ? -magnitude : magnitude;
+    return static_cast<std::uint8_t>(std::clamp((scaled + 32768) >> 8, 0, 255));
 }
 
 void rumble(int port) {
@@ -185,7 +192,7 @@ void poll_port(int port) {
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
-    if (port == 0) {
+    if (port == 0 && g_focused) {
         const Uint8 *keys = SDL_GetKeyboardState(nullptr);
         for (const KeyBinding &b : kKeys)
             if (keys[b.key]) pressed |= b.button;
@@ -229,11 +236,15 @@ void poll() {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) ps2::halt("window closed");
-        if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) {
+        if (e.type == SDL_KEYDOWN && !e.key.repeat &&
+            (e.key.keysym.scancode == SDL_SCANCODE_F11 ||
+             (e.key.keysym.scancode == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
             const bool full = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
             SDL_SetWindowFullscreen(g_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
             SDL_ShowCursor(full ? SDL_ENABLE : SDL_DISABLE);
         }
+        if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) g_focused = false;
+        if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) g_focused = true;
         if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
             int w = 0, h = 0;
 #ifdef __APPLE__

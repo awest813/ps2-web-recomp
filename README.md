@@ -32,6 +32,7 @@ scripts turn it into a page and a native build on your machine.
 - [Porting a game](#porting-a-game)
 - [Playing natively](#playing-natively)
 - [Playing in the browser](#playing-in-the-browser)
+- [Controls](#controls)
 - [How it works](#how-it-works)
 - [Performance notes](#performance-notes)
 - [Bring-up notes](#bring-up-notes)
@@ -230,6 +231,25 @@ WebRTC, and their controls become player 2 without downloading anything.
 `Cross-Origin-Embedder-Policy` for `SharedArrayBuffer`, plus Range requests for
 disc streaming. Anyone who can reach the server can load the game, so keep it to
 yourself.
+
+## Controls
+
+- **Keyboard:** arrows are the D-pad, `Z`/`X`/`A`/`S` are
+  cross/circle/square/triangle, `Q`/`W` are L1/R1, `1`/`2` are L2/R2, `Enter` is
+  start, `Backspace` is select, and `I J K L` are the left stick. Natively,
+  `F11` or `Alt+Enter` toggles fullscreen; the page uses `F`. Input is dropped
+  when the window loses focus so a held key cannot stay down.
+- **Gamepad:** SDL controllers natively and Gamepad API controllers in the page.
+  Face buttons and the D-pad map to the PS2 pad, the shoulders to L1/R1, the
+  analog triggers to pressure-sensitive L2/R2, and both sticks pass through with
+  a 12% deadzone. Motors vibrate when the game asks. A second pad is player 2,
+  and the page's menu chooses which pad is player 1.
+- **Touch:** on a coarse pointer (or `?touch`) the page shows a D-pad, a stick,
+  the face buttons and Select/Start.
+- **Scripts:** `--press frame:button[:frames]` takes `select l3 r3 start up right
+  down left l2 r2 l1 r1 triangle circle cross square`, joined with `+` for
+  chords, and `lup ldown lleft lright` for the stick; `games/<name>/press.txt`
+  lists them for `port.sh`.
 
 ## How it works
 

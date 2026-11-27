@@ -346,6 +346,19 @@ function onTouch(e) {
 }
 for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) touchRoot.addEventListener(type, onTouch, { passive: false });
 
+// Lose focus mid-press (alt-tab, a touch that ends off-screen) and the keys
+// would stay down; let go of everything instead.
+function releaseInput() {
+  keys.clear();
+  fingers.clear();
+  touchPad = { buttons: 0, x: 0, y: 0, stick: false };
+  knob.style.transform = '';
+  touchRoot.querySelectorAll('[data-btn]').forEach((el) => el.classList.toggle('on', false));
+  touchRoot.querySelectorAll('[data-dir]').forEach((el) => el.classList.toggle('on', false));
+}
+window.addEventListener('blur', releaseInput);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseInput(); });
+
 const scaleSelect = document.getElementById('scale');
 let scale = params.get('PS2_SCALE');
 if (!scale) {
@@ -682,7 +695,12 @@ window.addEventListener('keydown', (e) => { if (e.code in keyMap || stickKeys.ha
 window.addEventListener('keyup', (e) => { keys.delete(e.code); });
 const padButtons = [[0, 14], [1, 13], [2, 15], [3, 12], [4, 10], [5, 11], [6, 8], [7, 9], [8, 0], [9, 3], [10, 1], [11, 2],
                     [12, 4], [13, 6], [14, 7], [15, 5]];
-const axis = (v) => Math.max(0, Math.min(255, Math.round((v + 1) * 127.5)));
+const axis = (v) => {
+  const dead = 0.12;
+  if (!Number.isFinite(v) || Math.abs(v) <= dead) return 128;
+  const scaled = Math.min(1, (Math.abs(v) - dead) / (1 - dead)) * Math.sign(v);
+  return Math.max(0, Math.min(255, Math.round((scaled + 1) * 127.5)));
+};
 // the keyboard and touch controls are player 1 along with the first gamepad, a second gamepad is player 2
 const players = [0, 1].map(() => ({ plugged: false, pad: -1, pressure: '', strong: 0, weak: 0, rumbleAt: 0 }));
 const motorStrength = (v) => v < 16 ? 0 : Math.sqrt(v / 255);
@@ -695,17 +713,19 @@ function pollPlayer(port, gamepad, own) {
   }
   if (!plugged) return;
   let buttons = 0, lx = 128, ly = 128, rx = 128, ry = 128;
+  let lxOwn = false, lyOwn = false;
   const pressure = new Array(16).fill(255);
   if (own) {
     buttons |= touchPad.buttons;
     for (const k of keys) if (k in keyMap) buttons |= 1 << keyMap[k];
-    if (keys.has('KeyJ')) lx = 0;
-    if (keys.has('KeyL')) lx = 255;
-    if (keys.has('KeyI')) ly = 0;
-    if (keys.has('KeyK')) ly = 255;
+    if (keys.has('KeyJ')) { lx = 0; lxOwn = true; }
+    if (keys.has('KeyL')) { lx = 255; lxOwn = true; }
+    if (keys.has('KeyI')) { ly = 0; lyOwn = true; }
+    if (keys.has('KeyK')) { ly = 255; lyOwn = true; }
     if (touchPad.stick) {
       lx = axis(touchPad.x);
       ly = axis(touchPad.y);
+      lxOwn = lyOwn = true;
     }
   }
   const full = buttons;
@@ -717,8 +737,8 @@ function pollPlayer(port, gamepad, own) {
       if (!(full & (1 << bit))) pressure[bit] = Math.max(1, Math.round((b.value > 0 ? b.value : 1) * 255));
     }
     if (gamepad.axes.length >= 4) {
-      if (lx === 128) lx = axis(gamepad.axes[0]);
-      if (ly === 128) ly = axis(gamepad.axes[1]);
+      if (!lxOwn) lx = axis(gamepad.axes[0]);
+      if (!lyOwn) ly = axis(gamepad.axes[1]);
       rx = axis(gamepad.axes[2]);
       ry = axis(gamepad.axes[3]);
     }
