@@ -27,6 +27,10 @@
   body.touch #menu button, body.touch #menu select { padding: 8px 12px; font-size: 14px; }
   #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6); padding: 16px; }
   #panel { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 520px; text-align: center; }
+  #starting { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #0a0d12; color: #cfd6e0; font: 14px/1.4 system-ui, sans-serif; }
+  #starting[hidden] { display: none; }
+  #spin { width: 34px; height: 34px; border: 3px solid #2a3446; border-top-color: #e8c37a; border-radius: 50%; animation: spin 900ms linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   #help { margin: 0; line-height: 1.5; color: #e8c37a; }
   .controls { display: none; }
   body.touch { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
@@ -154,6 +158,7 @@
 </div>
 <button id="exit-fullscreen" type="button">Exit fullscreen</button>
 <div id="overlay"><div id="panel"><p id="help" hidden></p><button id="start" disabled>Loading…</button></div></div>
+<div id="starting" hidden><div id="spin"></div><p>Starting the game…</p></div>
 <template id="engine">{{{ SCRIPT }}}</template>
 <script>
 const statusEl = document.getElementById('status');
@@ -1138,6 +1143,7 @@ var Module = {
   noCard: params.has('nocard'),
   presentCopy: params.has('copy'),
   onHalt: (reason) => {
+    document.getElementById('starting').hidden = true;
     if (statePending) {
       statePending.reject(new Error('The game stopped before the operation completed.'));
       statePending = null;
@@ -1209,6 +1215,10 @@ var Module = {
   onFrame: () => {
     pollInput();
     ++frames;
+    if (!Module.started && Module._ps2web_frames() >= 240) {
+      Module.started = true;
+      document.getElementById('starting').hidden = true;
+    }
     fresh = true;
     const now = performance.now();
     if (now - last >= 1000) {
@@ -1256,6 +1266,7 @@ document.getElementById('start').addEventListener('click', async () => {
     startGuest();
     return;
   }
+  document.getElementById('starting').hidden = false;
   canvas.focus();
   fitCanvas();
   // Audio is not a prerequisite to run: a browser with no usable output device, or

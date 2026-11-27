@@ -170,10 +170,11 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
 ## Known issues
 
 - **Tutorial page**: the "Game Tutorial" page (`L1 Back` / `R1 Next` /
-  `○ Forward` / `× Stop`) plays its video but did not advance under scripted
-  input in our runs; a ten-minute windowed run stayed on it. This is the
-  current blocker before the first battle. A real pad has not been tried, and
-  it is possible that scene's input path is not emulated.
+  `○ Forward` / `× Stop`) is the current blocker before the first battle. A
+  ten-minute windowed run stayed on it. The game polls pad 0 every frame and the
+  SIO2 trace shows it receiving the scripted cross, start and circle bytes, and
+  it issues no IPU commands there, so the page is live 3D rather than a movie
+  and it ignores the input on its own. A real pad has not been tried.
 - **Video**: the opening movie and the tutorial video play in the windowed
   build. A headless frame capture (`--frames-dir`) is unreliable for them: the
   movie comes out black and the tutorial repeats one frame, so use the window
