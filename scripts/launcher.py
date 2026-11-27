@@ -50,6 +50,9 @@ DEFAULT_SETTINGS = {
     "mute": False,
     "single_thread": False,
     "quick_build": False,
+    "scale": 1,
+    "window_scale": 0,
+    "aa": False,
     "server_port": DEFAULT_PORT,
     "open_browser": True,
 }
@@ -234,6 +237,12 @@ def native_args(name: str, settings: dict) -> list[str]:
     ]
     if settings.get("widescreen"):
         args.append("--widescreen")
+    if int(settings.get("scale") or 1) > 1:
+        args += ["--scale", str(int(settings["scale"]))]
+    if int(settings.get("window_scale") or 0):
+        args += ["--window-scale", str(int(settings["window_scale"]))]
+    if settings.get("aa"):
+        args.append("--aa")
     patches = GAMES / name / "patches.txt"
     if patches.exists():
         args += ["--patches", patches.relative_to(ROOT).as_posix()]
@@ -558,6 +567,7 @@ def run_gui(open_settings: bool = False) -> int:
                 ("fullscreen", "Start fullscreen"),
                 ("widescreen", "Widescreen 16:9 (applies patches.txt when the port has one)"),
                 ("software_renderer", "Software renderer (PS2_SDL_RENDERER=1)"),
+                ("aa", "Edge smoothing (anti-aliasing)"),
                 ("mute", "Mute audio"),
                 ("single_thread", "Single-threaded (slow, for debugging)"),
             ]
@@ -566,6 +576,20 @@ def run_gui(open_settings: bool = False) -> int:
                 var = tk.BooleanVar(value=bool(self.settings[key]))
                 native_vars[key] = var
                 ttk.Checkbutton(native, text=label, variable=var).pack(anchor="w", pady=2)
+
+            quality = ttk.Frame(native)
+            quality.pack(anchor="w", pady=(10, 0))
+            ttk.Label(quality, text="Internal resolution").pack(side="left")
+            scale_var = tk.StringVar(value=f"{max(1, int(self.settings.get('scale', 1)))}x")
+            ttk.Combobox(quality, textvariable=scale_var, values=("1x", "2x", "3x"), width=5,
+                         state="readonly").pack(side="left", padx=(8, 0))
+            ttk.Label(quality, text="Window").pack(side="left", padx=(18, 0))
+            saved_window = int(self.settings.get("window_scale", 0))
+            window_var = tk.StringVar(value="Auto" if saved_window == 0 else f"{saved_window}x")
+            ttk.Combobox(quality, textvariable=window_var, values=("Auto", "1x", "2x", "3x"), width=5,
+                         state="readonly").pack(side="left", padx=(8, 0))
+            ttk.Label(native, text="Window Auto picks 2x and shrinks it to fit the screen.",
+                      style="Hint.TLabel").pack(anchor="w", pady=(4, 0))
 
             browser = ttk.LabelFrame(dialog, text="Browser player", padding=10)
             browser.pack(fill="x", padx=12, pady=6)
@@ -594,6 +618,8 @@ def run_gui(open_settings: bool = False) -> int:
                 for key, var in native_vars.items():
                     self.settings[key] = var.get()
                 self.settings["server_port"] = port
+                self.settings["scale"] = int(scale_var.get().rstrip("x"))
+                self.settings["window_scale"] = 0 if window_var.get() == "Auto" else int(window_var.get().rstrip("x"))
                 self.settings["open_browser"] = browser_var.get()
                 self.settings["quick_build"] = quick_var.get()
                 save_state(self.state)

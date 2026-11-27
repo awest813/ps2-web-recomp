@@ -1,4 +1,5 @@
 #include "ps2/system.hpp"
+#include "ps2/video.hpp"
 
 #ifdef PS2_WINDOW
 #include "window.hpp"
@@ -7,6 +8,7 @@
 #include "profile.hpp"
 #endif
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,6 +29,7 @@ int usage() {
                  "              [--disc image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n]\n"
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                 "              [--scale 1-3] [--window-scale 1-3] [--aa]\n"
                  "              [--save-state frame:file] [--load-state file] [--widescreen] [--patches file]\n"
                  "with --load-state, the frames of --frames, --press, --axis and --save-state count on from the snapshot's\n");
     return 2;
@@ -79,6 +82,11 @@ int main(int argc, char **argv) {
         else if (a == "--misses" && i + 1 < argc) ps2::g_options.misses_path = argv[++i];
         else if (a == "--trace-syscalls") ps2::g_options.trace_syscalls = true;
         else if (a == "--widescreen") ps2::g_options.widescreen = true;
+        else if (a == "--scale" && i + 1 < argc)
+            ps2::g_options.scale = static_cast<std::uint32_t>(std::clamp(std::strtol(argv[++i], nullptr, 10), 1L, 3L));
+        else if (a == "--window-scale" && i + 1 < argc)
+            ps2::g_options.window_scale = static_cast<std::uint32_t>(std::clamp(std::strtol(argv[++i], nullptr, 10), 1L, 3L));
+        else if (a == "--aa") ps2::g_options.aa = true;
         else if (a == "--patches" && i + 1 < argc) {
             if (!ps2::load_patches(argv[++i])) return usage();
         }
@@ -114,6 +122,8 @@ int main(int argc, char **argv) {
         else if (a == "--load-state" && i + 1 < argc) load_path = argv[++i];
         else return usage();
     }
+
+    if (ps2::g_options.aa) ps2::set_video_options(ps2::video_options() | 1u);
 
 #ifdef PS2_WINDOW
     if (window && !open_window(fullscreen)) return 1;

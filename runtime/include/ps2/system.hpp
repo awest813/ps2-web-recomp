@@ -43,6 +43,9 @@ struct Options {
     bool pal = true;
     bool widescreen = false;
     bool rate_forced = false;
+    std::uint32_t scale = 0;        // internal resolution multiplier, 1-3; 0 uses PS2_SCALE
+    std::uint32_t window_scale = 0; // window size multiplier, 1-3; 0 picks 2 and shrinks to fit
+    bool aa = false;                // edge anti-aliasing at presentation
     std::uint64_t max_frames = 0;
     std::string misses_path;
     std::string disc_path;

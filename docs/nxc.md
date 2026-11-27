@@ -88,10 +88,11 @@ build, and takes a new disc through the same `port.sh` flow.
 - **Play in browser** starts `serve.py` on a free port, opens the page, and
   **Stop server** shuts it down.
 - **Tools → Settings...** (or Ctrl+,) sets fullscreen, widescreen 16:9 (with
-  `patches.txt` when the port has one), the software renderer, mute,
-  single-threaded play (debugging), the browser port, auto-open, and quick
-  `-O1` builds. The choices are kept in `games/.launcher.json`, along with
-  the last disc folder and the window size.
+  `patches.txt` when the port has one), internal resolution 1x-3x, window
+  scale, edge smoothing, the software renderer, mute, single-threaded play
+  (debugging), the browser port, auto-open, and quick `-O1` builds. The
+  choices are kept in `games/.launcher.json`, along with the last disc folder
+  and the launcher's own window size.
 
 `python scripts\launcher.py --list` prints the ports and their build state
 without opening a window, and `--settings` starts with the settings dialog
@@ -168,6 +169,11 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
 
 ## Known issues
 
+- **Tutorial page**: the "Game Tutorial" page (`L1 Back` / `R1 Next` /
+  `○ Forward` / `× Stop`) plays its video but did not advance under scripted
+  input in our runs; a ten-minute windowed run stayed on it. This is the
+  current blocker before the first battle. A real pad has not been tried, and
+  it is possible that scene's input path is not emulated.
 - **Video**: the opening movie and the tutorial video play in the windowed
   build. A headless frame capture (`--frames-dir`) is unreliable for them: the
   movie comes out black and the tutorial repeats one frame, so use the window
@@ -192,6 +198,23 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
   ```
   Save them as a `.pnach` and pass it with `--pnach FILE` together with
   `--widescreen`.
+
+## Graphics
+
+The native runner takes a few options for picture quality; the launcher's
+**Tools → Settings...** sets the same ones.
+
+- `--scale 1|2|3` renders the GS at that multiple of 640x448 (3D and sprites
+  alike); `PS2_SCALE` does the same for scripted runs.
+- `--window-scale 1|2|3` opens the window at that multiple of 640x480 (4:3) or
+  640x360 (16:9). The default is 2x, shrunk until it fits 95% of the screen.
+- `--aa` enables the presentation edge anti-aliasing that the browser page
+  offers; it smooths 3D edges at the cost of a softer bitmap font.
+- `--widescreen` with the projection `.pnach` gives 16:9.
+
+The window is DPI-aware on Windows, so a scaled desktop no longer stretches
+the picture, and the blit samples whole pixels where the scale is an integer,
+which keeps the game's bitmap font crisp.
 
 ## Development notes
 

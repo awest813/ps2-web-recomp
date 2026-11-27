@@ -398,6 +398,12 @@ void queue_audio(const std::int16_t *samples, std::size_t frames) {
 }
 
 bool open_window(bool fullscreen) {
+#ifdef _WIN32
+    // Draw in physical pixels; without this Windows stretches a 125%-scaled
+    // bitmap over the window and blurs the picture.
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "0");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
@@ -408,10 +414,27 @@ bool open_window(bool fullscreen) {
     const Uint32 metal = 0u;
 #endif
     const Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | metal | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
-    g_window = SDL_CreateWindow("ps2-web-recomp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ps2::g_options.widescreen ? 1280 : 960, 720, flags);
+    // Prefer an integer multiple of 640x480 (or 640x360) so the picture lands on
+    // whole pixels, and shrink it until it fits the screen.
+    int window_scale = ps2::g_options.window_scale ? static_cast<int>(ps2::g_options.window_scale) : 2;
+    int width = 640 * window_scale;
+    int height = (ps2::g_options.widescreen ? 360 : 480) * window_scale;
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(0, &usable) == 0)
+        while (window_scale > 1 && (width > usable.w * 95 / 100 || height > usable.h * 95 / 100)) {
+            --window_scale;
+            width = 640 * window_scale;
+            height = (ps2::g_options.widescreen ? 360 : 480) * window_scale;
+        }
+    g_window = SDL_CreateWindow("ps2-web-recomp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, flags);
     if (!g_window) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
+    }
+    {
+        int pixels_w = 0, pixels_h = 0;
+        SDL_GetWindowSizeInPixels(g_window, &pixels_w, &pixels_h);
+        std::fprintf(stderr, "[window] %dx%d, %dx%d pixels, scale %d\n", width, height, pixels_w, pixels_h, window_scale);
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     SDL_AudioSpec want{}, have{};
