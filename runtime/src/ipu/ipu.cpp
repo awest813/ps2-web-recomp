@@ -250,7 +250,7 @@ void idct(const int *in, std::int16_t *out) {
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
     int coef[64] = {};
     int index = 0;
-    const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
+    const DctLookup &table = intra && intra_vlc_one() && !mpeg1() ? tables().dct1 : tables().dct0;
     const bool table_one = &table == &tables().dct1;
     if (intra) {
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
@@ -637,15 +637,22 @@ void write32(std::uint32_t a, std::uint32_t v) {
         }
         break;
     case 0x10002010u:
+        // The format bits (IDP, AS, IVF, QST, MP1, PCT) are writable; the rest
+        // of the word keeps its current value. A soft reset then preserves those
+        // format bits and only drops the command/FIFO state.
+        g_ctrl = (g_ctrl & ~0x47F30000u) | (v & 0x47F30000u);
         if (v & kReset) {
             g_starved = false;
             g_in.clear();
             g_out.clear();
             g_bit = g_out_pos = 0;
             g_busy = g_decoding = false;
+            g_command = g_result = 0;
+            g_last = -1;
             g_th0 = g_th1 = 0;
+            g_ctrl &= 0x07F33F00u;
+            g_dc[0] = g_dc[1] = g_dc[2] = static_cast<std::int16_t>(128 << dc_precision());
         }
-        g_ctrl = (g_ctrl & ~0x3FFF0000u) | (v & 0x3FFF0000u);
         break;
     default:
         if (a >= 0x10007010u && a < 0x10007020u) {

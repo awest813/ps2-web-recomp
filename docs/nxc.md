@@ -174,10 +174,17 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
   ten-minute windowed run stayed on it. The game polls pad 0 every frame and the
   SIO2 trace shows it receiving the scripted cross, start and circle bytes, so
   it is not waiting on input: its main thread sits in a loop reading IPU_CTRL
-  (0x10002010) while an IPU command (`0x40000008`) stalls partway through the
-  stream. Ending that command by hand lets the game issue the next ones, but the
-  decode never completes, so the page never advances. The opening PSS movie
-  decodes, so this stream hits a case the IPU decoder does not handle.
+  (0x10002010) while a BDEC command (`0x24020000`, non-intra) stalls at bit 115
+  of a 32-byte feed, with IPU_CTRL `0x02600000` (picture type 2/P, `IVF=1`,
+  `QST=1`). Ending the command by hand lets the game issue the next ones, but
+  the decode never completes, so the page never advances. The opening PSS movie
+  decodes, so this stream hits a case the IPU decoder still gets wrong.
+  The control/reset semantics now follow the hardware reference: a soft reset
+  keeps the format bits (IDP, AS, IVF, QST, MP1, PCT) and only drops the
+  command/FIFO state, the control write mask is `0x47F30000`, and the intra VLC
+  table 1 is selected only when `IVF` is set on an MPEG-2 stream. Those fixes
+  do not clear this stall; the remaining suspect is the macroblock bit boundary
+  for this inter block.
 - **Video**: the opening movie and the tutorial video play in the windowed
   build. A headless frame capture (`--frames-dir`) is unreliable for them: the
   movie comes out black and the tutorial repeats one frame, so use the window
