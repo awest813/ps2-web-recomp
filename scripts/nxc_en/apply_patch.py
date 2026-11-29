@@ -39,6 +39,18 @@ ELF_PATCH_NEW = b"Stole %dG! \x1e@Stole %dG more!  "
 assert len(ELF_PATCH_OLD) == len(ELF_PATCH_NEW) == 30
 
 
+def verify_nxc_iso(iso_path: Path, battleh_off: int) -> None:
+    """Confirm the target ISO has Namco x Capcom's BATTLEH.BIN FARC header before modifying it."""
+    with open(iso_path, "rb") as f:
+        f.seek(battleh_off)
+        magic = f.read(4)
+    if magic != b"FARC":
+        raise SystemExit(
+            f"Safety check failed: {iso_path} does not have Namco x Capcom's BATTLEH.BIN FARC header "
+            f"at 0x{battleh_off:X} (found {magic!r}). Refusing to patch."
+        )
+
+
 def apply_patches(
     iso_path: Path,
     strings_path: Path,
@@ -48,6 +60,7 @@ def apply_patches(
     skip_hud: bool = False,
 ) -> int:
     data = json.loads(strings_path.read_text(encoding="utf-8"))
+    verify_nxc_iso(iso_path, int(data["meta"]["battleh_iso_offset"]))
     bb_off = int(data["meta"]["battle_iso_offset"])
     glossary: dict[str, str] = data["glossary"]
     units: list[dict] = data["units"]

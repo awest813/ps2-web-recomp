@@ -773,6 +773,10 @@ def run_gui(open_settings: bool = False) -> int:
             tools_menu = tk.Menu(bar, tearoff=False)
             tools_menu.add_command(label="Settings...", accelerator="Ctrl+,", command=self.open_settings)
             tools_menu.add_command(label="Open Web Launcher Hub", command=self.open_web_hub)
+            if (ROOT / "scripts" / "nxc_en" / "apply_patch.py").is_file():
+                tools_menu.add_separator()
+                tools_menu.add_command(label="Apply Full English patch (NxC)", command=lambda: self.run_nxc_en_patch(False))
+                tools_menu.add_command(label="Restore original ISO (NxC)", command=lambda: self.run_nxc_en_patch(True))
             tools_menu.add_separator()
             tools_menu.add_command(label="Open game log", command=self.open_game_log)
             tools_menu.add_command(label="Refresh", command=self.refresh)
@@ -800,6 +804,45 @@ def run_gui(open_settings: bool = False) -> int:
                 self._say("Select a game first.")
                 return
             self.open_path(GAMES / self.current / "native.log")
+
+        def run_nxc_en_patch(self, restore: bool = False) -> None:
+            if not self.current:
+                self.messagebox.showinfo("No game selected", "Select your Namco x Capcom port first.")
+                return
+            name = self.current
+            iso = disc_image(name)
+            if not iso.exists():
+                self.messagebox.showerror("Disc missing", f"Cannot find {iso}.")
+                return
+            script = ROOT / "scripts" / "nxc_en" / "apply_patch.py"
+            cmd = [
+                sys.executable,
+                str(script),
+                "--iso",
+                str(iso),
+                "--backup",
+                str(GAMES / name / "nxc_en_backup.json"),
+            ]
+            elf = GAMES / name / "disc" / "SLPS_255.05"
+            if elf.is_file():
+                cmd += ["--elf", str(elf)]
+            if restore:
+                cmd.append("--restore")
+            action = "Restoring original ISO" if restore else "Applying Full English patch"
+            self._append(f"\n=== {action} ({name}) ===\n")
+            try:
+                res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, creationflags=no_window())
+            except OSError as err:
+                self.messagebox.showerror("Patch failed", str(err))
+                return
+            if res.stdout:
+                self._append(res.stdout)
+            if res.stderr:
+                self._append(res.stderr)
+            if res.returncode == 0:
+                self._say(f"{action} finished.")
+            else:
+                self._say(f"{action} failed (exit {res.returncode}). See Progress above.")
 
         def open_path(self, path: Path) -> None:
             if not path.exists():
