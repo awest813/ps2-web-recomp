@@ -468,20 +468,28 @@ void write(std::uint32_t a, std::uint32_t v) {
         switch (a - kBase[ch]) {
         case 0x00: {
             const bool was = c.chcr & 0x100u;
-            c.chcr = v;
-            if (!(v & 0x100u)) {
-                c.paused = false;
-                if (ch == 1) g_mfifo_waiting = false;
+            if (was) {
+                // On PS2 hardware, writes to a busy channel (STR=1) cannot alter
+                // any CHCR fields other than clearing STR (e.g. sceIpuStopDMA
+                // writes 1 to D4_CHCR and then reads back CHCR expecting MOD/TAG
+                // to be preserved).
+                if (!(v & 0x100u)) {
+                    c.chcr &= ~0x100u;
+                    c.paused = false;
+                    if (ch == 1) g_mfifo_waiting = false;
+                }
+                break;
             }
-            if (!was && (v & 0x100u)) start(ch);
+            c.chcr = v;
+            if (v & 0x100u) start(ch);
             break;
         }
-        case 0x10: c.madr = v; break;
-        case 0x20: c.qwc = v & 0xFFFFu; break;
-        case 0x30: c.tadr = v; break;
-        case 0x40: c.asr[0] = v; break;
-        case 0x50: c.asr[1] = v; break;
-        case 0x80: c.sadr = v & (kScratchpadSize - 16); break;
+        case 0x10: if (!(c.chcr & 0x100u)) c.madr = v; break;
+        case 0x20: if (!(c.chcr & 0x100u)) c.qwc = v & 0xFFFFu; break;
+        case 0x30: if (!(c.chcr & 0x100u)) c.tadr = v; break;
+        case 0x40: if (!(c.chcr & 0x100u)) c.asr[0] = v; break;
+        case 0x50: if (!(c.chcr & 0x100u)) c.asr[1] = v; break;
+        case 0x80: if (!(c.chcr & 0x100u)) c.sadr = v & (kScratchpadSize - 16); break;
         default: break;
         }
         return;

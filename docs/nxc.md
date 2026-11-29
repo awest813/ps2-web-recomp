@@ -14,9 +14,13 @@ machine; do not publish them.
 - Title screen and the full prologue (3D backgrounds, sprites, translated
   dialogue).
 - The opening MPEG-2 movie through the IPU, with its subtitles and letterbox.
-- The in-game tutorial and battle map: unit panels, HP/MP/AP, action order,
-  cursor and the translated tutorial text. (The tutorial *page* itself still
-  stalls on an IPU decode; see Known issues.)
+- The in-game tutorial (all video pages advance cleanly and `× Stop` exits back
+  to the tutorial menu and battle map).
+- Prologue 1 battle map and 2D action combat: unit panels, HP/MP/AP, action
+  order, movement grid, attack targeting, 2D combat combos/juggles/KO, enemy
+  AI turns and defense combat scenes.
+- In-game memory card formatting, mid-battle Quick Save, and `QUICK LOAD` from
+  a fresh boot.
 - IOP reboot through `IOPRP270.IMG`, and all eleven shipped IOP modules load:
   `SIO2MAN`, `PADMAN`, `MCMAN`, `MCSERV`, `NGYCDVD`, `LIBSD`, `MODHSYN`,
   `MODMIDI`, `MODDELAY`, `NGYHSYN`, `NGYSND`.
@@ -33,8 +37,13 @@ Long-run notes live in `docs/namco-x-capcom-audit.md`.
 - 18,000 frames (5 minutes of game time) headless with the software renderer:
   88.5 billion EE cycles, **no missing entry points**, sprites, 3D backgrounds
   and dialogue all correct.
-- The prologue runs through to the in-game **tutorial and battle map**: unit
-  stats, action order, HP/MP/AP panels and the tutorial text all render.
+- The prologue runs through the in-game **tutorial videos** (advancing across
+  pages with 0 IPU stalls and exiting cleanly via `× Stop`), onto the **Prologue
+  1 battle map** (`WIN: 1. Foes KO / LOSE: 1. Reiji & Xiaomu are KO`), through
+  unit movement, **2D action combat** (multi-hit aerial combo KO, `1032` total
+  damage), enemy AI movement and counterattack (defense combat screen), and
+  round-trip **memory card format + Quick Save + `QUICK LOAD`** from a fresh
+  boot — all with **no missing entry points** and 72 compiled VU1 programs.
 - The **opening movie** plays in the windowed build with subtitles and
   letterbox (`games/nxc/movie_win/`).
 - Windowed native run: `[gpu] AMD Radeon(TM) Graphics`,
@@ -51,8 +60,9 @@ Long-run notes live in `docs/namco-x-capcom-audit.md`.
 - `scripts/regress.sh record nxc` and a replay of it agree on this machine,
   frame digests included.
 
-Still to check by playing, not by tooling: a full battle, the game's own
-save/load, and whether the music, voices and streaming are the right ones.
+Still to check by playing, not by tooling: a full multi-stage playthrough
+(including intermission menus and standard `LOAD GAME` saves), and whether the
+music, voices and streaming are the right ones.
 
 ## Prerequisites (Windows)
 
@@ -170,31 +180,6 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
 
 ## Known issues
 
-- **Tutorial page**: the "Game Tutorial" page (`L1 Back` / `R1 Next` /
-  `○ Forward` / `× Stop`) is the current blocker before the first battle. A
-  ten-minute windowed run stayed on it. The game polls pad 0 every frame and the
-  SIO2 trace shows it receiving the scripted cross, start and circle bytes, so
-  it is not waiting on input: its main thread sits in a loop reading IPU_CTRL
-  (0x10002010) while a BDEC command (`0x24020000`, non-intra) stalls at bit 115
-  of a 32-byte feed, with IPU_CTRL `0x02600000` (picture type 2/P, `IVF=1`,
-  `QST=1`). Ending the command by hand lets the game issue the next ones, but
-  the decode never completes, so the page never advances.
-
-  The decode itself is now verified against the reference tables: the macroblock
-  header, `cbp=63` and blocks 0–2 all parse identically to PCSX2, and block 3
-  runs out of bits after 254 of the 256 that are buffered. The same bytes sit in
-  EE RAM at `0x013FFF20`–`0x013FFF40`, the stream continues at `0x013FFF40`, and
-  input DMA channel 4 is already finished there (`chcr=1`, `qwc=0`), so the
-  feed stops two qwords early rather than the decoder misreading. The remaining
-  work is the IPU↔DMAC demand handshake (or the interrupt that re-arms ch4), not
-  the VLC tables. `docs/ipu-tutorial-handoff.md` has the full evidence and the
-  next steps.
-
-  The control/reset semantics follow the hardware reference: a soft reset keeps
-  the format bits (IDP, AS, IVF, QST, MP1, PCT) and only drops the command/FIFO
-  state, the control write mask is `0x47F30000`, and the intra VLC table 1 is
-  selected only when `IVF` is set on an MPEG-2 stream. Those fixes did not clear
-  the stall.
 - **Video**: the opening movie and the tutorial video play in the windowed
   build. A headless frame capture (`--frames-dir`) is unreliable for them: the
   movie comes out black and the tutorial repeats one frame, so use the window

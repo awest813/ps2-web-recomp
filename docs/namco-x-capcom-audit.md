@@ -556,12 +556,16 @@ Settled during bring-up:
 
 Still open:
 
-4. **Tutorial page / IPU feed.** The page does not advance because a BDEC
-   command starves: the game stops feeding input DMA channel 4 two qwords before
-   the macroblock ends. The bitstream parse matches the reference, so the fix is
-   the IPU↔DMAC demand handshake (or the completion interrupt that re-arms the
-   channel). Evidence, reproduction and next steps are in
-   `docs/ipu-tutorial-handoff.md`.
-5. **Remaining play validation.** A full battle, the game's own save/load, and
-   whether music, voices and streaming are the right ones still need a
-   play-through rather than tooling.
+4. **Tutorial page / IPU feed (resolved 2026-11-28).** Fixed busy-channel DMAC
+   write semantics in `runtime/src/dmac.cpp` so `sceIpuStopDMA`'s write of `1`
+   to `D4_CHCR` clears only `STR` without clobbering `MOD=1` (chain mode) or
+   `TAG=0x3000` (`ref`). Covered by `tests/dmac_busy_write_test.cpp`. The
+   tutorial videos now play and advance with 0 stalls, and `× Stop` exits
+   cleanly into Prologue 1. See `docs/ipu-tutorial-handoff.md`.
+5. **Main-game validation (updated 2026-11-28).** Prologue 1 tactical map
+   movement, 2D action combat (combos, aerial juggle, enemy KO), enemy AI
+   counterattack, and round-trip memory-card format + Quick Save + `QUICK LOAD`
+   all work with zero missing entry points and 72 compiled VU1 programs.
+   Remaining play-through validation: full multi-stage progression,
+   intermission screens / standard saves, and verifying music, voices, and
+   streaming audio by ear.

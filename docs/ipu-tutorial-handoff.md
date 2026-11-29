@@ -1,6 +1,36 @@
 # IPU tutorial-stall handoff
 
-Status as of 2026-11-28. The tutorial page still does not advance. This note
+> **Resolved (2026-11-28).** The stall was caused by DMAC busy-channel write
+> semantics in `runtime/src/dmac.cpp`, not by the IPU decoder or missing DMA
+> interrupts.
+>
+> - **Root cause:** The tutorial video feeds channel 4 (`toIPU`) with a 2-tag
+>   DMA chain at `0x01B87280`: Tag 0 (`ref`, `qwc=0xFFF4`, `addr=0x01300000`,
+>   ending at `0x013FFF40`) followed by Tag 1 (`refe`, `qwc=0xB779`,
+>   `addr=0x013FFF40`). Mid-stream at `0x013FEC80`, Sony's `libmpeg`
+>   `sceIpuStopDMA` (`0x0010dab0`) pauses ch4 by writing `0x00000001` to
+>   `D4_CHCR` (`0x1000B400`) and then reads `D4_CHCR` back to save it for
+>   `sceIpuRestartDMA` (`0x0010db98`). On PS2 hardware, writes to a busy DMA
+>   channel (`STR=1`) cannot alter any fields other than clearing `STR`, so
+>   `MOD=1` (chain mode) and `TAG=0x3000` (`ref`) are preserved (`0x30000005`).
+>   `dmac::write` unconditionally overwrote `c.chcr = v`, clobbering `D4_CHCR`
+>   to `0x00000001` (normal mode). `sceIpuRestartDMA` then resumed ch4 in
+>   normal mode (`0x101`), so ch4 stopped dead at the end of Tag 0
+>   (`0x013FFF40`) without ever reading Tag 1.
+> - **Fix:** `runtime/src/dmac.cpp` now ignores writes to channel registers
+>   while `STR=1` except clearing `STR` on `CHCR` (preserving `MOD`/`TAG` and
+>   all other fields). Covered by `tests/dmac_busy_write_test.cpp`.
+> - **Result:** Tutorial videos play and advance across pages (`Active Point` →
+>   `Ac Order` → `AP Usage`) with 0 IPU stalls, `× Stop` exits cleanly to the
+>   Tutorial Menu and Prologue 1 battle map, and Reiji & Xiaomu can move,
+>   attack into the 2D action combat scene, KO an enemy, face the enemy AI's
+>   counterattack, and Quick Save / Quick Load on a formatted memory card with
+>   zero missing EE entry points. Six new battle/combat VU1 programs were
+>   recorded and compiled (72 total).
+>
+> The original investigation notes are preserved below for reference.
+
+Status as of 2026-11-28 (prior to fix). The tutorial page still does not advance. This note
 records what is known, what was ruled out, and where to resume so the next
 attempt does not repeat the investigation.
 
