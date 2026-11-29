@@ -140,17 +140,44 @@ std::uint64_t g_rotate_order = 1ull << 40;
 std::uint32_t g_strtok_next = 0;
 std::uint32_t g_next_hard_timer = 1;
 
+bool is_waiting_on(const Thread *t, WaitKind kind, int id) {
+    return t && (t->status == kWait || t->status == kWaitSuspend) && t->wait == kind && t->wait_id == id;
+}
+
+void remove_from_wait_queues(int tid) {
+    for (auto &[id, s] : g_semas)
+        s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), tid), s.waiters.end());
+    for (auto &[id, e] : g_events)
+        e.waiters.erase(std::remove(e.waiters.begin(), e.waiters.end(), tid), e.waiters.end());
+    for (auto &[id, m] : g_mbxs)
+        m.waiters.erase(std::remove(m.waiters.begin(), m.waiters.end(), tid), m.waiters.end());
+    for (auto &[id, f] : g_fpls)
+        f.waiters.erase(std::remove(f.waiters.begin(), f.waiters.end(), tid), f.waiters.end());
+    for (auto &[id, v] : g_vpls)
+        v.waiters.erase(std::remove_if(v.waiters.begin(), v.waiters.end(),
+                                       [tid](const VplWaiter &w) { return w.thread == tid; }),
+                        v.waiters.end());
+    g_vblank_start_waiters.erase(std::remove(g_vblank_start_waiters.begin(), g_vblank_start_waiters.end(), tid),
+                                 g_vblank_start_waiters.end());
+    g_vblank_end_waiters.erase(std::remove(g_vblank_end_waiters.begin(), g_vblank_end_waiters.end(), tid),
+                               g_vblank_end_waiters.end());
+}
+
 void signal_sema(Cpu &c, int id, bool from_interrupt) {
     auto it = g_semas.find(id);
     if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
     Sema &s = it->second;
     c.r[2] = 0;
-    if (!s.waiters.empty()) {
+    while (!s.waiters.empty()) {
         const int t = s.waiters.front();
         s.waiters.pop_front();
-        if (Thread *th = thread(t)) wake(*th, 0);
-        if (!from_interrupt) reschedule();
-    } else if (s.count < s.max || s.max <= 0) {
+        if (Thread *th = thread(t); is_waiting_on(th, kWaitSema, id)) {
+            wake(*th, 0);
+            if (!from_interrupt) reschedule();
+            return;
+        }
+    }
+    if (s.count < s.max || s.max <= 0) {
         ++s.count;
     }
 }
@@ -173,7 +200,9 @@ void set_event(Cpu &c, int id, std::uint32_t bits, bool from_interrupt) {
     c.r[2] = 0;
     for (auto w = e.waiters.begin(); w != e.waiters.end();) {
         Thread *t = thread(*w);
-        if (t && event_matches(e, t->event_bits, t->event_mode)) {
+        if (!is_waiting_on(t, kWaitEvent, id)) {
+            w = e.waiters.erase(w);
+        } else if (event_matches(e, t->event_bits, t->event_mode)) {
             event_take(e, t->event_bits, t->event_mode, t->event_result);
             wake(*t, 0);
             w = e.waiters.erase(w);
@@ -189,17 +218,17 @@ void send_mbx(Cpu &c, int id, std::uint32_t message, bool from_interrupt) {
     if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
     Mbx &m = it->second;
     c.r[2] = 0;
-    if (!m.waiters.empty()) {
+    while (!m.waiters.empty()) {
         const int t = m.waiters.front();
         m.waiters.pop_front();
-        if (Thread *th = thread(t)) {
+        if (Thread *th = thread(t); is_waiting_on(th, kWaitMbx, id)) {
             if (th->message_out) write32(th->message_out, message);
             wake(*th, 0);
+            if (!from_interrupt) reschedule();
+            return;
         }
-        if (!from_interrupt) reschedule();
-    } else {
-        m.messages.push_back(message);
     }
+    m.messages.push_back(message);
 }
 
 struct HardTimer {
@@ -380,8 +409,12 @@ void install_thbase() {
     auto terminate = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && t != current()) {
+            remove_from_wait_queues(t->id);
             t->status = kDormant;
             t->wait = kWaitNone;
+            t->wait_id = 0;
+            t->wakeups = 0;
+            t->suspended = false;
         }
         c.r[2] = t ? 0u : static_cast<std::uint32_t>(kErrorUnknownThread);
     };
@@ -413,8 +446,7 @@ void install_thbase() {
     auto release_wait = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t) {
-            for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
-            for (auto &[id, e] : g_events) e.waiters.erase(std::remove(e.waiters.begin(), e.waiters.end(), t->id), e.waiters.end());
+            remove_from_wait_queues(t->id);
             wake(*t, static_cast<std::uint32_t>(-418));
             reschedule();
         }
@@ -701,15 +733,17 @@ void install_thfpool() {
     def("thfpool", 9, "FreeFpl", [](Cpu &c) {
         auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
         if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
-        if (!it->second.waiters.empty()) {
+        c.r[2] = 0;
+        while (!it->second.waiters.empty()) {
             const int t = it->second.waiters.front();
             it->second.waiters.pop_front();
-            if (Thread *th = thread(t)) wake(*th, arg(c, 1));
-            reschedule();
-        } else {
-            it->second.free.push_back(arg(c, 1));
+            if (Thread *th = thread(t); is_waiting_on(th, kWaitFpl, it->first)) {
+                wake(*th, arg(c, 1));
+                reschedule();
+                return;
+            }
         }
-        c.r[2] = 0;
+        it->second.free.push_back(arg(c, 1));
     });
 }
 
@@ -778,9 +812,14 @@ void install_thvpool() {
         v.blocks.erase(arg(c, 1));
         bool woke = false;
         while (!v.waiters.empty()) {
+            Thread *th = thread(v.waiters.front().thread);
+            if (!is_waiting_on(th, kWaitVpl, it->first)) {
+                v.waiters.pop_front();
+                continue;
+            }
             const std::uint32_t at = vpl_take(v, v.waiters.front().size);
             if (!at) break;
-            if (Thread *th = thread(v.waiters.front().thread)) wake(*th, at);
+            wake(*th, at);
             v.waiters.pop_front();
             woke = true;
         }

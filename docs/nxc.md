@@ -60,9 +60,20 @@ Long-run notes live in `docs/namco-x-capcom-audit.md`.
 - `scripts/regress.sh record nxc` and a replay of it agree on this machine,
   frame digests included.
 
-Still to check by playing, not by tooling: a full multi-stage playthrough
-(including intermission menus and standard `LOAD GAME` saves), and whether the
-music, voices and streaming are the right ones.
+- **Prologue 1 to Prologue 2** (headless, 0 missing EE entry points, 0 new VU1
+  programs, 0 IPU stalls): all three player units' 2D combat and enemy defense
+  scenes, Level Ups, Juni KO, Prologue 1 `STAGE CLEAR`, the **Intermission**
+  (Unit List, Item List, Gear, Training, Data), a standard **Save** (in-game
+  card format + Slot 01) and a cold-boot **`LOAD GAME`** back into Intermission,
+  then **Next Stage** into Prologue 2 (Stan/Rutee map and Green Slime 2D battle).
+- A black-screen hang after a KO (battle BGM never stopped) was an IOP kernel
+  bug: `TerminateThread` left the thread in sema/mbx/fpl/vpl wait queues, and a
+  later `SignalSema` woke the dead thread instead of restoring the count, so
+  NGYSND's stop mutex leaked. Fixed in `runtime/src/iop/libs.cpp`, covered by
+  `tests/iop_terminate_waiter_test.cpp`.
+
+Still to check by playing, not by tooling: the rest of the campaign, and
+whether the music, voices and streaming are the right ones.
 
 ## Prerequisites (Windows)
 
@@ -225,8 +236,8 @@ which keeps the game's bitmap font crisp.
 
 ## Development notes
 
-`PS2_BUILD_TESTS=ON` builds the synthetic runtime tests on Windows and four of
-the five pass. `gt3_core` shells out to `bash`, which resolves to WSL's bash on
+`PS2_BUILD_TESTS=ON` builds the synthetic runtime tests on Windows and the six C++ tests pass.
+`gt3_core` shells out to `bash`, which resolves to WSL's bash on
 Windows and hangs; run the tests on Linux, or put MSYS2's bash first on
 `PATH`. The `build` workflow builds `eerecomp`, `vurecomp` and `ps2runtime` on
 Linux and Windows and does not run the tests.
