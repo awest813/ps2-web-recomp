@@ -300,6 +300,14 @@ python scripts\nxc_en\apply_patch.py --restore  # revert bit-for-bit
   and awkward menu/skill phrasing (`faint attack` → `stun attack`, `The data
   selected will load.` → `Load the selected save data?`).
 
+- **Multi-option OG Japanese ISO & PPF3 Patch Builder (`scripts/nxc_en/patch_iso.py`, `ppf3.py`)**:
+  supports both the original unpatched Japanese ISO (`SLPS_255.05`, CRC
+  `75C01A04`) and TransGen Final-A (`9536E111`), letting you mix and match
+  `--base-ppf`, `--battle-en`, `--hud-en`, `--polish-en`, and `--widescreen` to
+  build a new patched ISO (`--out-iso`) or export a standalone PPF 3.0 patch
+  (`--export-ppf`). Also available in the desktop launcher under
+  **Tools → NxC ISO & PPF Patch Builder...**.
+
 ## Development notes
 
 `PS2_BUILD_TESTS=ON` builds the synthetic runtime tests on Windows and the seven C++ tests pass.

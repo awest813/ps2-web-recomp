@@ -775,6 +775,7 @@ def run_gui(open_settings: bool = False) -> int:
             tools_menu.add_command(label="Open Web Launcher Hub", command=self.open_web_hub)
             if (ROOT / "scripts" / "nxc_en" / "apply_patch.py").is_file():
                 tools_menu.add_separator()
+                tools_menu.add_command(label="NxC ISO & PPF Patch Builder...", command=self.open_nxc_patch_builder)
                 tools_menu.add_command(label="Apply Full English patch (NxC)", command=lambda: self.run_nxc_en_patch(False))
                 tools_menu.add_command(label="Restore original ISO (NxC)", command=lambda: self.run_nxc_en_patch(True))
             tools_menu.add_separator()
@@ -843,6 +844,178 @@ def run_gui(open_settings: bool = False) -> int:
                 self._say(f"{action} finished.")
             else:
                 self._say(f"{action} failed (exit {res.returncode}). See Progress above.")
+
+        def open_nxc_patch_builder(self) -> None:
+            existing = getattr(self, "nxc_patch_dialog", None)
+            if existing is not None and existing.winfo_exists():
+                existing.lift()
+                existing.focus_set()
+                return
+            dialog = tk.Toplevel(self)
+            self.nxc_patch_dialog = dialog
+            dialog.bind("<Destroy>", lambda e: setattr(self, "nxc_patch_dialog", None) if e.widget is dialog else None)
+            dialog.title("Namco x Capcom — ISO & PPF Patch Builder")
+            dialog.transient(self)
+            dialog.resizable(False, False)
+
+            box = ttk.Frame(dialog, padding=14)
+            box.pack(fill="both", expand=True)
+            box.columnconfigure(0, weight=1)
+
+            ttk.Label(box, text="Source ISO (OG Japanese or TransGen Final-A)").grid(row=0, column=0, sticky="w")
+            default_iso = str(disc_image(self.current)) if (self.current and disc_image(self.current).exists()) else ""
+            iso_var = tk.StringVar(value=default_iso)
+            iso_row = ttk.Frame(box)
+            iso_row.grid(row=1, column=0, sticky="we", pady=(2, 4))
+            iso_row.columnconfigure(0, weight=1)
+            ttk.Entry(iso_row, textvariable=iso_var, width=56).grid(row=0, column=0, sticky="we")
+
+            edition_var = tk.StringVar(value="Pick an ISO to detect edition (OG Japanese vs TransGen Final-A).")
+            base_ppf_var = tk.StringVar()
+            opt_base = tk.BooleanVar(value=False)
+            opt_battle = tk.BooleanVar(value=True)
+            opt_hud = tk.BooleanVar(value=True)
+            opt_polish = tk.BooleanVar(value=True)
+            opt_wide = tk.BooleanVar(value=False)
+
+            def detect_iso() -> None:
+                p = Path(iso_var.get().strip())
+                if not p.is_file():
+                    edition_var.set("File not found.")
+                    return
+                try:
+                    nxc_dir = str(ROOT / "scripts" / "nxc_en")
+                    if nxc_dir not in sys.path:
+                        sys.path.insert(0, nxc_dir)
+                    import patch_iso as pi
+
+                    info = pi.inspect_iso(p)
+                    if info["edition"] == "og_jp":
+                        edition_var.set(f"Detected: OG Japanese ISO (SLPS_255.05 CRC {info['elf_crc']})")
+                        opt_base.set(True)
+                        # Auto-locate TransGen Final-A .ppf near the OG JP ISO if present
+                        if not base_ppf_var.get().strip():
+                            for cand in p.parent.rglob("*.ppf"):
+                                base_ppf_var.set(str(cand))
+                                break
+                    else:
+                        edition_var.set(f"Detected: TransGen Final-A ISO (SLPS_255.05 CRC {info['elf_crc']})")
+                        opt_base.set(False)
+                except Exception as err:
+                    edition_var.set(f"Not a recognized Namco x Capcom ISO: {err}")
+
+            def pick_src_iso() -> None:
+                start = self.state.get("last_dir") or str(ROOT.parent)
+                path = self.filedialog.askopenfilename(
+                    title="Choose Namco x Capcom ISO (OG Japanese or TransGen)",
+                    filetypes=[("ISO images", "*.iso"), ("All files", "*.*")],
+                    initialdir=start,
+                    parent=dialog,
+                )
+                if path:
+                    iso_var.set(path)
+                    detect_iso()
+
+            ttk.Button(iso_row, text="Browse...", command=pick_src_iso).grid(row=0, column=1, padx=(6, 0))
+            ttk.Label(box, textvariable=edition_var, style="Hint.TLabel").grid(row=2, column=0, sticky="w", pady=(0, 8))
+
+            ttk.Label(box, text="Base English PPF3 (optional — required for OG Japanese ISO -> English)").grid(row=3, column=0, sticky="w")
+            ppf_row = ttk.Frame(box)
+            ppf_row.grid(row=4, column=0, sticky="we", pady=(2, 8))
+            ppf_row.columnconfigure(0, weight=1)
+            ttk.Entry(ppf_row, textvariable=base_ppf_var, width=56).grid(row=0, column=0, sticky="we")
+
+            def pick_base_ppf() -> None:
+                start = str(Path(iso_var.get()).parent) if iso_var.get().strip() else str(ROOT.parent)
+                path = self.filedialog.askopenfilename(
+                    title="Choose TransGen Final-A PPF 3.0 file",
+                    filetypes=[("PPF patches", "*.ppf"), ("All files", "*.*")],
+                    initialdir=start,
+                    parent=dialog,
+                )
+                if path:
+                    base_ppf_var.set(path)
+                    opt_base.set(True)
+
+            ttk.Button(ppf_row, text="Browse...", command=pick_base_ppf).grid(row=0, column=1, padx=(6, 0))
+
+            opts = ttk.LabelFrame(box, text="Patch Options (mix & match)", padding=10)
+            opts.grid(row=5, column=0, sticky="we", pady=(2, 10))
+            ttk.Checkbutton(opts, text="Base English Translation (TransGen Final-A .ppf — story, menus, font, subtitles)", variable=opt_base).pack(anchor="w", pady=2)
+            ttk.Checkbutton(opts, text="2D Battle Text English (935 unique / 2,641 VS nameplates, attacks & Special Moves)", variable=opt_battle).pack(anchor="w", pady=2)
+            ttk.Checkbutton(opts, text="English HUD Graphics (7 P2IG textures: SP, STUN, ORD, ACT, ORDER, HP/MP HEAL)", variable=opt_hud).pack(anchor="w", pady=2)
+            ttk.Checkbutton(opts, text="Dialogue, Menu & Bio Polish (81 typo/grammar fixes + Gold Steal ELF fix)", variable=opt_polish).pack(anchor="w", pady=2)
+            ttk.Checkbutton(opts, text="Export companion 16:9 Widescreen .pnach alongside output", variable=opt_wide).pack(anchor="w", pady=2)
+
+            def run_builder(mode: str) -> None:
+                src = Path(iso_var.get().strip())
+                if not src.is_file():
+                    self.messagebox.showerror("Missing ISO", "Choose a valid source ISO first.", parent=dialog)
+                    return
+                cmd = [sys.executable, str(ROOT / "scripts" / "nxc_en" / "patch_iso.py"), str(src)]
+                if opt_base.get():
+                    bp = Path(base_ppf_var.get().strip())
+                    if not bp.is_file():
+                        self.messagebox.showerror("Missing Base PPF", "Choose Nxc_Eng_TransGen_Final_A.ppf or uncheck Base English.", parent=dialog)
+                        return
+                    cmd += ["--base-ppf", str(bp)]
+                if opt_battle.get():
+                    cmd.append("--battle-en")
+                if opt_hud.get():
+                    cmd.append("--hud-en")
+                if opt_polish.get():
+                    cmd.append("--polish-en")
+                if opt_wide.get():
+                    cmd.append("--widescreen")
+                if mode == "ppf":
+                    out = self.filedialog.asksaveasfilename(
+                        title="Export standalone PPF 3.0 patch",
+                        defaultextension=".ppf",
+                        filetypes=[("PPF 3.0 patch", "*.ppf")],
+                        initialfile="nxc_custom_en.ppf",
+                        parent=dialog,
+                    )
+                    if not out:
+                        return
+                    cmd += ["--export-ppf", out]
+                else:
+                    out = self.filedialog.asksaveasfilename(
+                        title="Save patched ISO (source ISO is left untouched)",
+                        defaultextension=".iso",
+                        filetypes=[("ISO image", "*.iso")],
+                        initialfile="Namco x Capcom (Complete EN).iso",
+                        parent=dialog,
+                    )
+                    if not out:
+                        return
+                    cmd += ["--out-iso", out]
+
+                self._append(f"\n=== NxC Patch Builder ({mode}) ===\n")
+                self._say("Running NxC Patch Builder (this may take a moment for a full ISO copy)...")
+                dialog.destroy()
+
+                def _worker() -> None:
+                    res = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, creationflags=no_window())
+                    if res.stdout:
+                        self.events.put(("line", res.stdout))
+                    if res.stderr:
+                        self.events.put(("line", res.stderr))
+                    self.events.put(("line", "=== NxC Patch Builder finished ===\n" if res.returncode == 0 else f"=== NxC Patch Builder failed (exit {res.returncode}) ===\n"))
+
+                threading.Thread(target=_worker, daemon=True).start()
+
+            btns = ttk.Frame(box)
+            btns.grid(row=6, column=0, sticky="we")
+            ttk.Button(btns, text="Export Standalone .PPF...", command=lambda: run_builder("ppf")).pack(side="left")
+            ttk.Button(btns, text="Build Patched ISO...", style="Play.TButton", command=lambda: run_builder("iso")).pack(side="left", padx=(8, 0))
+            ttk.Button(btns, text="Close", command=dialog.destroy).pack(side="right")
+
+            if default_iso:
+                detect_iso()
+            dialog.update_idletasks()
+            x = self.winfo_rootx() + max(0, (self.winfo_width() - dialog.winfo_width()) // 2)
+            y = self.winfo_rooty() + max(0, (self.winfo_height() - dialog.winfo_height()) // 3)
+            dialog.geometry(f"+{x}+{y}")
 
         def open_path(self, path: Path) -> None:
             if not path.exists():
