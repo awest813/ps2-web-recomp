@@ -292,6 +292,13 @@ python scripts\nxc_en\apply_patch.py --restore  # revert bit-for-bit
   by `scripts/nxc_en/hud_textures.py`.
 - **ELF string (`SLPS_255.05`)**: fixes the remaining half-translated gold-steal
   string (`@さらに%dGStole!` → `@Stole %dG more!`).
+- **English dialogue, menu & description polish (`scripts/nxc_en/polish_text.py`)**:
+  applies **81** length-safe fixes across `SLPS_255.05` (7), `DATA/STATIC.FAC`
+  (26), and `DATA/LOGICBIN.FAC` (48) — fixing typos (`Sucess!`, `Na,e:Aret All`,
+  `strenght`, `goverment`, `agaisnt`, `dissapeared`, `sowrd`, `Dust Wrold`,
+  `millenium`), duplicate words (`the the`, `is is`, `we we`, `to to`, `of of`),
+  and awkward menu/skill phrasing (`faint attack` → `stun attack`, `The data
+  selected will load.` → `Load the selected save data?`).
 
 ## Development notes
 

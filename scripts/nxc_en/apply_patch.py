@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hud_textures  # noqa: E402
+import polish_text  # noqa: E402
 
 SLOT_SIZE = 48
 MAX_UNIT_CHARS = 24
@@ -97,6 +98,15 @@ def apply_patches(
     # Layer 3: Stray ELF .rodata string (SLPS_255.05 inside ISO + extracted ELF if present)
     iso_writes.append((ELF_PATCH_ISO, ELF_PATCH_NEW, "elf:gold_steal"))
 
+    # Layer 4: Length-safe English dialogue, menu, skill, item & bio polish
+    text_writes, text_stats = polish_text.build_text_patches(iso_path)
+    elf_extra_writes: list[tuple[int, bytes]] = []
+    elf_iso_base = 320 * 2048
+    for abs_off, payload, tag, _old_s, _new_s in text_writes:
+        iso_writes.append((abs_off, payload, f"polish:{tag}"))
+        if tag == "SLPS_255.05":
+            elf_extra_writes.append((abs_off - elf_iso_base, payload))
+
     for w in warnings[:20]:
         print(w)
     if len(warnings) > 20:
@@ -105,7 +115,7 @@ def apply_patches(
     if dry_run:
         print(
             f"[dry-run] Would patch {battle_slots} battle slots, {hud_count} HUD textures, "
-            f"and 1 ELF string in {iso_path}"
+            f"1 ELF string, and {len(text_writes)} English text/menu fixes ({text_stats}) in {iso_path}"
         )
         return 0
 
@@ -122,7 +132,7 @@ def apply_patches(
             f.seek(abs_off)
             f.write(payload)
 
-    # Also patch extracted games/nxc/disc/SLPS_255.05 so native ps2run.exe gets the ELF string fix
+    # Also patch extracted games/nxc/disc/SLPS_255.05 so native ps2run.exe gets the ELF string fixes
     elf_patched = False
     if elf_path and elf_path.is_file():
         with open(elf_path, "r+b") as ef:
@@ -132,6 +142,9 @@ def apply_patches(
                 ef.seek(ELF_PATCH_REL)
                 ef.write(ELF_PATCH_NEW)
                 elf_patched = True
+            for rel_off, payload in elf_extra_writes:
+                ef.seek(rel_off)
+                ef.write(payload)
 
     backup_path.parent.mkdir(parents=True, exist_ok=True)
     backup_path.write_text(json.dumps(backup, indent=2) + "\n", encoding="utf-8")
@@ -139,7 +152,8 @@ def apply_patches(
         f"Applied full English patch to {iso_path}:\n"
         f"  Battle text slots : {battle_slots}\n"
         f"  HUD P2IG textures : {hud_count}\n"
-        f"  ELF string fix    : ISO + {'extracted ELF' if elf_patched else 'ISO only'}\n"
+        f"  English text/menu : {len(text_writes)} ({text_stats})\n"
+        f"  ELF string fixes  : ISO + {'extracted ELF' if elf_patched else 'ISO only'}\n"
         f"  Restore backup    : {backup_path}"
     )
     return 0
@@ -155,11 +169,14 @@ def restore_patches(iso_path: Path, backup_path: Path, elf_path: Path | None = N
             f.seek(int(key, 16))
             f.write(bytes.fromhex(hex_bytes))
     if elf_path and elf_path.is_file():
+        elf_iso_base = 320 * 2048
+        elf_size = elf_path.stat().st_size
         with open(elf_path, "r+b") as ef:
-            ef.seek(ELF_PATCH_REL)
-            if ef.read(len(ELF_PATCH_NEW)) == ELF_PATCH_NEW:
-                ef.seek(ELF_PATCH_REL)
-                ef.write(ELF_PATCH_OLD)
+            for key, hex_bytes in backup.items():
+                abs_off = int(key, 16)
+                if elf_iso_base <= abs_off < elf_iso_base + elf_size:
+                    ef.seek(abs_off - elf_iso_base)
+                    ef.write(bytes.fromhex(hex_bytes))
     print(f"Restored {len(backup)} original patch regions in {iso_path}")
     return 0
 
