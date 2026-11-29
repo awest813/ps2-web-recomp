@@ -39,6 +39,13 @@ DISC_TYPES = [
     ("All files", "*.*"),
 ]
 
+PATCH_TYPES = [
+    ("Patch add-ons", "*.pnach *.txt"),
+    ("PCSX2 patches", "*.pnach"),
+    ("Runtime patch lists", "*.txt"),
+    ("All files", "*.*"),
+]
+
 DEFAULT_PORT = 8620
 STATE_FILE = GAMES / ".launcher.json"
 WINDOW_GEOMETRY = re.compile(r"^\d+x\d+([+-]\d+[+-]\d+)?$")
@@ -72,11 +79,15 @@ def load_state() -> dict:
             if key in settings and isinstance(value, type(settings[key])):
                 settings[key] = value
     last_dir = raw.get("last_dir")
+    last_patch_dir = raw.get("last_patch_dir")
     window = raw.get("window")
+    game_patches = raw.get("game_patches")
     return {
         "last_dir": last_dir if isinstance(last_dir, str) else "",
+        "last_patch_dir": last_patch_dir if isinstance(last_patch_dir, str) else "",
         "settings": settings,
         "window": window if isinstance(window, str) else "",
+        "game_patches": game_patches if isinstance(game_patches, dict) else {},
     }
 
 
@@ -203,11 +214,111 @@ def msys_root() -> Path | None:
     return None
 
 
-def port_command(name: str, disc: Path, build_web: bool, quick: bool = False) -> tuple[list[str] | None, dict]:
+def format_bytes(size: int) -> str:
+    if size >= 1 << 30:
+        return f"{size / (1 << 30):.2f} GB"
+    if size >= 1 << 20:
+        return f"{size / (1 << 20):.1f} MB"
+    if size >= 1 << 10:
+        return f"{size / (1 << 10):.1f} KB"
+    return f"{size} B"
+
+
+def inspect_disc_info(disc: Path) -> str:
+    """Return a concise summary (size, format, and BOOT2 ID when readable) for a disc image."""
+    if not disc.exists():
+        return "file not found"
+    ext = disc.suffix.lstrip(".").upper() or "FILE"
+    try:
+        size_text = format_bytes(disc.stat().st_size)
+    except OSError:
+        size_text = "?"
+    boot = None
+    if disc.suffix.lower() == ".iso":
+        try:
+            scripts_dir = str(ROOT / "scripts")
+            if scripts_dir not in sys.path:
+                sys.path.insert(0, scripts_dir)
+            import disc as disc_mod
+
+            img = disc_mod.Image(str(disc))
+            try:
+                entry = img.find("SYSTEM.CNF")
+                if entry:
+                    img.file.seek(entry[2] * disc_mod.SECTOR)
+                    text = img.file.read(min(entry[3], 4096)).decode("ascii", errors="replace")
+                    for line in text.splitlines():
+                        if line.strip().upper().startswith("BOOT2") and "=" in line:
+                            val = line.split("=", 1)[1].strip().split("\\")[-1].split(";")[0].strip()
+                            if val:
+                                boot = val
+                                break
+            finally:
+                img.file.close()
+        except Exception:
+            pass
+    parts = [f"{size_text} ({ext})"]
+    if boot:
+        parts.append(f"BOOT2: {boot}")
+    return "  ·  ".join(parts)
+
+
+def pnach_sections(path: Path) -> list[str]:
+    """Return [Section] headers declared in a .pnach file."""
+    if not path.is_file() or path.suffix.lower() != ".pnach":
+        return []
+    found: list[str] = []
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.split("//", 1)[0].strip()
+            if line.startswith("[") and line.endswith("]"):
+                name = line[1:-1].strip()
+                if name and name not in found:
+                    found.append(name)
+    except OSError:
+        pass
+    return found
+
+
+def compile_runtime_patches(path: Path, sections: list[str], out_path: Path) -> int:
+    """Convert a .pnach file (or copy a .txt runtime patch list) into out_path; returns patch count."""
+    if path.suffix.lower() != ".pnach":
+        lines = [ln.strip() for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        out_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        return len(lines)
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import pnach as pnach_mod
+
+    wanted = {s.strip() for s in sections if s.strip()}
+    sec_info: dict = {}
+    skipped: list[str] = []
+    patches = pnach_mod.parse(str(path), wanted, sec_info, skipped)
+    with open(out_path, "w", encoding="utf-8") as out:
+        for place, address, size, value in patches:
+            out.write(f"{place} {address:08X} {size} {value:X}\n")
+    return len(patches)
+
+
+def port_command(
+    name: str,
+    disc: Path,
+    build_web: bool,
+    quick: bool = False,
+    pnach: Path | None = None,
+    sections: list[str] | None = None,
+) -> tuple[list[str] | None, dict]:
     """How to run scripts/port.sh here, or (None, {}) when it cannot be found."""
     flags = [] if build_web else ["--native-only"]
     if quick:
         flags.append("--quick")
+    if pnach is not None and pnach.suffix.lower() == ".pnach":
+        flags.extend(["--pnach", posix_path(pnach) if IS_WINDOWS else str(pnach)])
+        for sec in sections or []:
+            sec = sec.strip()
+            if sec:
+                flags.extend(["--pnach-section", sec])
     if not IS_WINDOWS:
         return (["bash", str(ROOT / "scripts" / "port.sh"), name, str(disc), *flags], dict(os.environ))
     msys = msys_root()
@@ -215,12 +326,17 @@ def port_command(name: str, disc: Path, build_web: bool, quick: bool = False) ->
         return None, {}
     script = f"cd {sh_quote(posix_path(ROOT))} && scripts/port.sh {sh_quote(name)} {sh_quote(posix_path(disc))}"
     if flags:
-        script += " " + " ".join(flags)
+        script += " " + " ".join(sh_quote(f) for f in flags)
     env = dict(os.environ, MSYSTEM="CLANG64")
     return ([str(msys / "usr" / "bin" / "bash.exe"), "-lc", script], env)
 
 
-def native_args(name: str, settings: dict) -> list[str]:
+def native_args(
+    name: str,
+    settings: dict,
+    extra_patches: Path | None = None,
+    use_patches: bool = True,
+) -> list[str]:
     """The ps2run command line for a game, or an empty list when it is not built."""
     runner = native_runner(name)
     elf = elf_for(name)
@@ -243,10 +359,28 @@ def native_args(name: str, settings: dict) -> list[str]:
         args += ["--window-scale", str(int(settings["window_scale"]))]
     if settings.get("aa"):
         args.append("--aa")
-    patches = GAMES / name / "patches.txt"
-    if patches.exists():
-        args += ["--patches", patches.relative_to(ROOT).as_posix()]
+    if use_patches:
+        patches = extra_patches if (extra_patches and extra_patches.exists()) else (GAMES / name / "patches.txt")
+        if patches.exists():
+            try:
+                rel = patches.resolve().relative_to(ROOT.resolve()).as_posix()
+            except ValueError:
+                rel = str(patches)
+            args += ["--patches", rel]
     return args
+
+
+def web_launch_url(port: int, settings: dict, path: str = "/") -> str:
+    """Build the browser player URL with the launcher's display settings forwarded."""
+    query = []
+    scale = int(settings.get("scale") or 1)
+    if scale > 1:
+        query.append(f"PS2_SCALE={scale}")
+    query.append("aspect=16:9" if settings.get("widescreen") else "aspect=4:3")
+    if settings.get("software_renderer"):
+        query.append("copy=1")
+    qs = ("?" + "&".join(query)) if query else ""
+    return f"http://localhost:{port}{path}{qs}"
 
 
 def native_env(settings: dict) -> dict:
@@ -303,7 +437,9 @@ def run_gui(open_settings: bool = False) -> int:
             self.build_proc: subprocess.Popen | None = None
             self.server_proc: subprocess.Popen | None = None
             self.server_port: int | None = None
+            self.server_game: str | None = None
             self.native_proc: subprocess.Popen | None = None
+            self.build_stopping = False
             self.server_stopping = False
             self.progress_running = False
             self.events: queue.Queue = queue.Queue()
@@ -342,8 +478,9 @@ def run_gui(open_settings: bool = False) -> int:
             top = ttk.Frame(self, padding=(14, 12, 14, 6))
             top.pack(fill="x")
             ttk.Label(top, text="PS2 Web Recomp", style="Title.TLabel").pack(side="left")
-            ttk.Label(top, text="launcher and disc picker", style="Hint.TLabel").pack(side="left", padx=(12, 0))
+            ttk.Label(top, text="launcher, ISO picker & patch add-ons", style="Hint.TLabel").pack(side="left", padx=(12, 0))
             ttk.Button(top, text="Add disc...", command=self.add_disc).pack(side="right")
+            ttk.Button(top, text="Web Hub", command=self.open_web_hub).pack(side="right", padx=(0, 6))
             ttk.Button(top, text="Refresh", command=self.refresh).pack(side="right", padx=(0, 6))
             ttk.Button(top, text="Open folder", command=lambda: self.open_path(ROOT)).pack(side="right", padx=(0, 6))
 
@@ -391,30 +528,62 @@ def run_gui(open_settings: bool = False) -> int:
             self.name_var = tk.StringVar()
             ttk.Entry(right, textvariable=self.name_var, width=28).grid(row=5, column=0, sticky="w")
 
+            # Optional patch add-on (.pnach / runtime .txt)
+            patch_frame = ttk.LabelFrame(right, text="Optional patch add-on (.pnach / .txt)", padding=(8, 6))
+            patch_frame.grid(row=6, column=0, columnspan=2, sticky="we", pady=(10, 0))
+            patch_frame.columnconfigure(0, weight=1)
+
+            self.patch_enabled_var = tk.BooleanVar(value=True)
+            ttk.Checkbutton(
+                patch_frame,
+                text="Apply optional patch when building or playing",
+                variable=self.patch_enabled_var,
+                command=self._save_game_patch,
+            ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+
+            self.patch_var = tk.StringVar()
+            self.patch_entry = ttk.Entry(patch_frame, textvariable=self.patch_var)
+            self.patch_entry.grid(row=1, column=0, sticky="we")
+            ttk.Button(patch_frame, text="Browse...", command=self.browse_patch).grid(row=1, column=1, padx=(6, 0))
+            ttk.Button(patch_frame, text="Clear", command=self.clear_patch).grid(row=1, column=2, padx=(6, 0))
+
+            sec_row = ttk.Frame(patch_frame)
+            sec_row.grid(row=2, column=0, columnspan=3, sticky="we", pady=(6, 0))
+            sec_row.columnconfigure(1, weight=1)
+            ttk.Label(sec_row, text="Sections (optional):").grid(row=0, column=0, sticky="w")
+            self.patch_sections_var = tk.StringVar()
+            ttk.Entry(sec_row, textvariable=self.patch_sections_var).grid(row=0, column=1, sticky="we", padx=(8, 0))
+            self.patch_hint_var = tk.StringVar(value="Leave blank for unsectioned lines, or comma-separate [Section] names.")
+            ttk.Label(patch_frame, textvariable=self.patch_hint_var, style="Hint.TLabel").grid(
+                row=3, column=0, columnspan=3, sticky="w", pady=(4, 0)
+            )
+
             self.web_var = tk.BooleanVar(value=True)
             ttk.Checkbutton(right, text="Also build the browser page", variable=self.web_var).grid(
-                row=6, column=0, columnspan=2, sticky="w", pady=(10, 0)
+                row=7, column=0, columnspan=2, sticky="w", pady=(10, 0)
             )
 
             actions = ttk.Frame(right)
-            actions.grid(row=7, column=0, columnspan=2, sticky="we", pady=(14, 0))
+            actions.grid(row=8, column=0, columnspan=2, sticky="we", pady=(12, 0))
             self.port_button = ttk.Button(actions, text="Port / Build", command=self.start_build)
             self.port_button.pack(side="left")
+            self.cancel_button = ttk.Button(actions, text="Cancel", command=self.cancel_build, state="disabled")
+            self.cancel_button.pack(side="left", padx=(6, 0))
             self.native_button = ttk.Button(actions, text="Play native", style="Play.TButton", command=self.play_native)
             self.native_button.pack(side="left", padx=(8, 0))
             self.web_button = ttk.Button(actions, text="Play in browser", command=self.play_web)
             self.web_button.pack(side="left", padx=(8, 0))
             self.stop_button = ttk.Button(actions, text="Stop server", command=self.stop_server, state="disabled")
             self.stop_button.pack(side="left", padx=(8, 0))
-            self.progress = ttk.Progressbar(actions, mode="indeterminate", length=140)
+            self.progress = ttk.Progressbar(actions, mode="indeterminate", length=120)
 
-            ttk.Label(right, text="Progress").grid(row=8, column=0, sticky="w", pady=(16, 2))
-            self.log = tk.Text(right, height=12, wrap="word", state="disabled", relief="solid", borderwidth=1)
-            self.log.grid(row=9, column=0, columnspan=2, sticky="nsew")
+            ttk.Label(right, text="Progress").grid(row=9, column=0, sticky="w", pady=(14, 2))
+            self.log = tk.Text(right, height=10, wrap="word", state="disabled", relief="solid", borderwidth=1)
+            self.log.grid(row=10, column=0, columnspan=2, sticky="nsew")
             scroll = ttk.Scrollbar(right, orient="vertical", command=self.log.yview)
-            scroll.grid(row=9, column=2, sticky="ns")
+            scroll.grid(row=10, column=2, sticky="ns")
             self.log.configure(yscrollcommand=scroll.set)
-            right.rowconfigure(9, weight=1)
+            right.rowconfigure(10, weight=1)
 
         # -- data ------------------------------------------------------
 
@@ -451,7 +620,14 @@ def run_gui(open_settings: bool = False) -> int:
             self.current = name
             self._set_disc(game["disc"] if game["disc"].exists() else None)
             self.name_var.set(name)
-            self.boot_var.set(game["boot"] or "unknown")
+            info = game["boot"] or "unknown"
+            if game["disc"].exists():
+                try:
+                    info = f"{info}  ·  {format_bytes(game['disc'].stat().st_size)}"
+                except OSError:
+                    pass
+            self.boot_var.set(info)
+            self._load_game_patch(name)
             self._set_buttons()
             ready = [label for label in ("native", "web") if game[label]]
             if ready:
@@ -464,6 +640,7 @@ def run_gui(open_settings: bool = False) -> int:
             game = self._find(name) if name else None
             busy = self.build_proc is not None
             self.port_button.configure(state="disabled" if busy else "normal")
+            self.cancel_button.configure(state="normal" if busy else "disabled")
             self.native_button.configure(state="normal" if game and game["native"] and not busy else "disabled")
             self.web_button.configure(state="normal" if game and game["web"] and not busy else "disabled")
             self.stop_button.configure(state="normal" if self.server_proc else "disabled")
@@ -476,6 +653,96 @@ def run_gui(open_settings: bool = False) -> int:
                 self.progress.stop()
                 self.progress.pack_forget()
                 self.progress_running = False
+
+        # -- optional patch add-on ------------------------------------
+
+        def _set_patch_display(self, path: Path | None) -> None:
+            text = ""
+            if path is not None:
+                try:
+                    text = str(path.resolve().relative_to(ROOT.resolve()))
+                except ValueError:
+                    text = str(path)
+            self.patch_var.set(text)
+            self.patch_entry.xview_moveto(1.0)
+            if path is not None and path.is_file():
+                secs = pnach_sections(path)
+                if secs:
+                    self.patch_hint_var.set("Detected sections: " + ", ".join(secs[:8]) + (" ..." if len(secs) > 8 else ""))
+                else:
+                    self.patch_hint_var.set(f"{path.name}: unsectioned patch lines (applies automatically when enabled).")
+            else:
+                self.patch_hint_var.set("Leave blank for unsectioned lines, or comma-separate [Section] names.")
+
+        def _load_game_patch(self, name: str) -> None:
+            saved = self.state.get("game_patches", {}).get(name, {})
+            if isinstance(saved, dict) and saved:
+                self.patch_enabled_var.set(bool(saved.get("enabled", True)))
+                self.patch_sections_var.set(str(saved.get("sections", "")))
+                p = str(saved.get("file", "")).strip()
+                if p:
+                    path = Path(p)
+                    if not path.is_absolute():
+                        path = ROOT / path
+                    self._set_patch_display(path)
+                    return
+            # Auto-detect an existing .pnach or patches.txt in games/<name>/
+            game_dir = GAMES / name
+            auto = None
+            if game_dir.is_dir():
+                pnachs = sorted(game_dir.glob("*.pnach"))
+                if pnachs:
+                    auto = pnachs[0]
+                elif (game_dir / "patches.txt").is_file():
+                    auto = game_dir / "patches.txt"
+            self.patch_enabled_var.set(True)
+            self.patch_sections_var.set("")
+            self._set_patch_display(auto)
+
+        def _save_game_patch(self) -> None:
+            name = clean_name(self.name_var.get()) or self.current
+            if not name:
+                return
+            gp = self.state.setdefault("game_patches", {})
+            gp[name] = {
+                "enabled": bool(self.patch_enabled_var.get()),
+                "file": self.patch_var.get().strip(),
+                "sections": self.patch_sections_var.get().strip(),
+            }
+            save_state(self.state)
+
+        def _resolve_patch_file(self) -> tuple[Path | None, list[str]]:
+            if not self.patch_enabled_var.get():
+                return None, []
+            text = self.patch_var.get().strip()
+            if not text:
+                return None, []
+            path = Path(text).expanduser()
+            if not path.is_absolute():
+                path = ROOT / path
+            sections = [s.strip() for s in self.patch_sections_var.get().split(",") if s.strip()]
+            return (path if path.is_file() else None), sections
+
+        def browse_patch(self) -> None:
+            start = self.state.get("last_patch_dir") or (str(GAMES / self.current) if self.current else str(ROOT))
+            path = self.filedialog.askopenfilename(
+                title="Choose an optional patch file (.pnach or .txt)",
+                filetypes=PATCH_TYPES,
+                initialdir=start,
+            )
+            if path:
+                p = Path(path)
+                self.state["last_patch_dir"] = str(p.parent)
+                self.patch_enabled_var.set(True)
+                self._set_patch_display(p)
+                self._save_game_patch()
+                self._say(f"Attached optional patch {p.name}.")
+
+        def clear_patch(self) -> None:
+            self._set_patch_display(None)
+            self.patch_sections_var.set("")
+            self._save_game_patch()
+            self._say("Cleared optional patch add-on.")
 
         # -- actions ---------------------------------------------------
 
@@ -505,6 +772,7 @@ def run_gui(open_settings: bool = False) -> int:
 
             tools_menu = tk.Menu(bar, tearoff=False)
             tools_menu.add_command(label="Settings...", accelerator="Ctrl+,", command=self.open_settings)
+            tools_menu.add_command(label="Open Web Launcher Hub", command=self.open_web_hub)
             tools_menu.add_separator()
             tools_menu.add_command(label="Open game log", command=self.open_game_log)
             tools_menu.add_command(label="Refresh", command=self.refresh)
@@ -654,12 +922,22 @@ def run_gui(open_settings: bool = False) -> int:
                 self._say("A build is running. Wait for it to finish before picking another disc.")
                 return
             self._set_disc(disc)
-            self.name_var.set(suggested_name(disc))
-            self.boot_var.set("not ported yet")
-            self.current = None
-            self.tree.selection_remove(*self.tree.selection())
-            self._set_buttons()
-            self._say(f"Picked {disc.name}. Name the port and press Port / Build.")
+            guess = suggested_name(disc)
+            self.name_var.set(guess)
+            self.boot_var.set(inspect_disc_info(disc))
+            existing = self._find(guess)
+            if existing and existing["disc"].exists() and existing["disc"].resolve() == disc.resolve():
+                self.current = guess
+                if self.tree.exists(guess):
+                    self.tree.selection_set(guess)
+                self._load_game_patch(guess)
+                self._set_buttons()
+                self._say(f"Selected existing port {guess}.")
+            else:
+                self.current = None
+                self.tree.selection_remove(*self.tree.selection())
+                self._set_buttons()
+                self._say(f"Picked {disc.name}. Name the port, optionally attach a patch, and press Port / Build.")
 
         def start_build(self) -> None:
             if self.build_proc is not None:
@@ -690,7 +968,16 @@ def run_gui(open_settings: bool = False) -> int:
                     "Choose a different port name to port this disc.\n\nContinue anyway?",
                 ):
                     return
-            command, env = port_command(name, disc, self.web_var.get(), self.settings["quick_build"])
+            self._save_game_patch()
+            patch_path, sections = self._resolve_patch_file()
+            command, env = port_command(
+                name,
+                disc,
+                self.web_var.get(),
+                self.settings["quick_build"],
+                pnach=patch_path,
+                sections=sections,
+            )
             if command is None:
                 self.messagebox.showerror(
                     "MSYS2 not found",
@@ -698,9 +985,22 @@ def run_gui(open_settings: bool = False) -> int:
                     "Install it, or extract a portable one into tools\\msys64, then try again.",
                 )
                 return
-            self._append(f"\n=== port {name} ===\n")
-            self._say(f"Porting {name} ... this takes a few minutes.")
+            self.build_stopping = False
+            patch_note = f" (with {patch_path.name})" if patch_path else ""
+            self._append(f"\n=== port {name}{patch_note} ===\n")
+            self._say(f"Porting {name}{patch_note} ... this takes a few minutes.")
             self._start_process(command, env, "build")
+
+        def cancel_build(self) -> None:
+            if self.build_proc is None:
+                return
+            self.build_stopping = True
+            try:
+                self.build_proc.terminate()
+            except OSError:
+                pass
+            self._append("=== cancelling build ===\n")
+            self._say("Cancelling build...")
 
         def play_native(self) -> None:
             if not self.current:
@@ -711,12 +1011,33 @@ def run_gui(open_settings: bool = False) -> int:
             if not runner.exists():
                 self.messagebox.showinfo("Not built", f"{name} has no native build yet. Press Port / Build first.")
                 return
+            if not disc_image(name).exists():
+                self.messagebox.showerror("Disc missing", f"Cannot find {disc_image(name)}. Re-add or restore the disc image.")
+                return
             elf = elf_for(name)
             if elf is None:
                 self.messagebox.showerror("No executable", f"Cannot find the game executable for {name}.")
                 return
+            self._save_game_patch()
+            patch_path, sections = self._resolve_patch_file()
+            extra_patches = None
+            if patch_path is not None:
+                try:
+                    compiled = GAMES / name / "optional_patches.txt"
+                    count = compile_runtime_patches(patch_path, sections, compiled)
+                    if count > 0:
+                        extra_patches = compiled
+                        self._append(f"=== optional patch {patch_path.name}: {count} runtime entries ===\n")
+                except Exception as err:
+                    self.messagebox.showerror("Patch error", f"Could not read {patch_path.name}: {err}")
+                    return
             log_path = GAMES / name / "native.log"
-            args = native_args(name, self.settings)
+            args = native_args(
+                name,
+                self.settings,
+                extra_patches=extra_patches,
+                use_patches=bool(self.patch_enabled_var.get()),
+            )
             env = native_env(self.settings)
             try:
                 with open(log_path, "wb") as out:
@@ -735,40 +1056,78 @@ def run_gui(open_settings: bool = False) -> int:
             if not self.current:
                 self.messagebox.showinfo("No game selected", "Select a game in the list first.")
                 return
-            if self.server_proc is not None:
-                self._say("A server is already running. Press Stop server first.")
-                return
             name = self.current
+            if self.server_proc is not None:
+                if self.server_game == name and self.server_port:
+                    url = web_launch_url(self.server_port, self.settings)
+                    webbrowser.open(url)
+                    self._say(f"Opened {url}")
+                else:
+                    self._say("A server is already running. Press Stop server first.")
+                return
             page = web_page(name)
             if not page.exists():
                 self.messagebox.showinfo("No web build", f"{name} has no browser build. Rebuild it with Port / Build.")
+                return
+            disc = disc_image(name)
+            if not disc.exists():
+                self.messagebox.showerror("Disc missing", f"Cannot find {disc}. You can also open Web Hub and pick a local ISO in the browser.")
                 return
             port = free_port(int(self.settings["server_port"]))
             command = [
                 sys.executable,
                 str(ROOT / "scripts" / "serve.py"),
                 str(page.parent.relative_to(ROOT)),
-                str(disc_image(name).relative_to(ROOT)),
+                str(disc.relative_to(ROOT)),
                 "--game",
                 f"games/{name}",
                 str(port),
             ]
             env = dict(os.environ, PYTHONUNBUFFERED="1")
             self.server_port = port
-            self._append(f"\n=== serving {name} on http://localhost:{port}/ ===\n")
-            self._say(f"Serving {name} on http://localhost:{port}/ ...")
+            self.server_game = name
+            url = web_launch_url(port, self.settings)
+            self._append(f"\n=== serving {name} on {url} ===\n")
+            self._say(f"Serving {name} on {url} ...")
             self._start_process(command, env, "server")
             if self.settings["open_browser"]:
-                threading.Thread(target=self._open_when_ready, args=(port,), daemon=True).start()
+                threading.Thread(target=self._open_when_ready, args=(port, url), daemon=True).start()
             else:
-                self._say(f"Serving {name} on http://localhost:{port}/")
+                self._say(f"Serving {name} on {url}")
 
-        def _open_when_ready(self, port: int) -> None:
+        def open_web_hub(self) -> None:
+            if self.server_proc is not None:
+                if self.server_game == "__hub__" and self.server_port:
+                    url = f"http://localhost:{self.server_port}/"
+                    webbrowser.open(url)
+                    self._say(f"Opened Web Launcher Hub at {url}")
+                else:
+                    self._say("A server is already running. Press Stop server first.")
+                return
+            port = free_port(int(self.settings["server_port"]))
+            command = [
+                sys.executable,
+                str(ROOT / "scripts" / "serve.py"),
+                "--launcher",
+                str(port),
+            ]
+            env = dict(os.environ, PYTHONUNBUFFERED="1")
+            self.server_port = port
+            self.server_game = "__hub__"
+            url = f"http://localhost:{port}/"
+            self._append(f"\n=== serving Web Launcher Hub on {url} ===\n")
+            self._say(f"Serving Web Launcher Hub on {url} ...")
+            self._start_process(command, env, "server")
+            if self.settings["open_browser"]:
+                threading.Thread(target=self._open_when_ready, args=(port, url), daemon=True).start()
+
+        def _open_when_ready(self, port: int, url: str | None = None) -> None:
             deadline = time.monotonic() + 8.0
+            target = url or f"http://localhost:{port}/"
             while time.monotonic() < deadline:
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                        webbrowser.open(f"http://localhost:{port}/")
+                        webbrowser.open(target)
                         return
                 except OSError:
                     time.sleep(0.15)
@@ -843,14 +1202,18 @@ def run_gui(open_settings: bool = False) -> int:
                             if self.current and self.tree.exists(self.current):
                                 self.tree.selection_set(self.current)
                                 self._selected()
+                        elif self.build_stopping:
+                            self._say("Build cancelled.")
                         else:
                             self._say(f"Build stopped with exit code {code}. See Progress above.")
+                        self.build_stopping = False
                     elif kind == "server-done":
                         proc, code = value
                         if proc is not self.server_proc:
                             continue
                         self.server_proc = None
                         self.server_port = None
+                        self.server_game = None
                         self._set_buttons()
                         if self.server_stopping or code == 0:
                             self._say("Server stopped.")

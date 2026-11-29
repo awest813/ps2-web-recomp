@@ -23,11 +23,24 @@ void register_generated_vu();
 EM_JS_DEPS(ps2web, "$stringToNewUTF8,$UTF8ToString");
 
 EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, std::atomic<std::uint32_t> *state), {
-    const target = UTF8ToString(url);
     const finish = (value) => {
         Atomics.store(HEAP32, state >> 2, value);
         Atomics.notify(HEAP32, state >> 2);
     };
+    if (Module.discFile) {
+        Module.discFile.slice(offset, offset + size).arrayBuffer()
+            .then((buffer) => {
+                const bytes = new Uint8Array(buffer);
+                HEAPU8.set(bytes.subarray(0, Math.min(bytes.length, size)), out);
+                finish(3);
+            })
+            .catch((e) => {
+                console.warn('local disc read failed', e);
+                finish(4);
+            });
+        return;
+    }
+    const target = UTF8ToString(url);
     fetch(target, {headers: {Range: 'bytes=' + offset + '-' + (offset + size - 1)}})
         .then((response) => {
             if (response.status !== 206 && response.status !== 200) throw new Error('status ' + response.status);
@@ -307,6 +320,7 @@ void on_vblank() {
 
 struct Launch {
     std::vector<std::string> args;
+    std::vector<std::string> patch_files;
 };
 
 void *emulate(void *data) {
@@ -314,6 +328,10 @@ void *emulate(void *data) {
     if (g_disc_size && !ps2::disc::open("disc", g_disc_size, read_disc, disc_ready)) std::fprintf(stderr, "[web] cannot read the disc image\n");
     std::uint32_t entry = 0;
     ps2::load_patches("/game/patches.txt");
+    for (const std::string &pf : launch.patch_files) {
+        if (ps2::load_patches(pf))
+            std::fprintf(stderr, "[web] loaded optional patches from %s\n", pf.c_str());
+    }
     if (!ps2::load_elf("/game/core.elf", entry)) {
         std::fprintf(stderr, "cannot load the game executable\n");
         return nullptr;
@@ -390,6 +408,7 @@ int main(int argc, char **argv) {
         if (a == "--arg" && i + 1 < argc) launch.args.push_back(argv[++i]);
         else if (a == "--frames" && i + 1 < argc) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--widescreen") ps2::g_options.widescreen = true;
+        else if (a == "--patches" && i + 1 < argc) launch.patch_files.push_back(argv[++i]);
         else if (a == "--press" && i + 1 < argc) {
             ps2::Press press;
             if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);

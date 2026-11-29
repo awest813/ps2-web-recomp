@@ -25,8 +25,21 @@
     background: #141418; border: 1px solid #2a2a33; border-radius: 8px; max-height: 70vh; overflow-y: auto; }
   #menu[hidden] { display: none; }
   body.touch #menu button, body.touch #menu select { padding: 8px 12px; font-size: 14px; }
-  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6); padding: 16px; }
-  #panel { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 520px; text-align: center; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.72); padding: 16px; }
+  #panel { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: 100%; max-width: 480px; text-align: center;
+    padding: 20px 22px; background: #141720; border: 1px solid #2a3142; border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.55); }
+  #panel.dragover { border-color: #6ea3ff; background: #182032; }
+  #panel h2 { margin: 0; font-size: 16px; font-weight: 600; color: #eef2fa; }
+  .picker-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: #0e1017; border: 1px solid #242a38; border-radius: 7px; text-align: left; }
+  .picker-row { display: flex; align-items: center; gap: 8px; }
+  .picker-label { flex: 1; font-size: 12px; color: #9fb0c9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .picker-label strong { color: #dce4f2; font-weight: 600; }
+  .picker-btn { background: #23304a; padding: 5px 10px; font-size: 12px; }
+  .picker-btn.ghost { background: #1d2230; color: #aeb8c9; }
+  .picker-input { background: #141824; color: #e2e8f5; border: 1px solid #2b3448; border-radius: 4px; padding: 4px 8px; font-size: 12px; width: 100%; box-sizing: border-box; }
+  #start { padding: 10px 18px; font-size: 14px; font-weight: 600; background: #345ea8; }
+  #start:disabled { opacity: 0.55; cursor: default; }
+  body.guest .host-picker { display: none; }
   #starting { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #0a0d12; color: #cfd6e0; font: 14px/1.4 system-ui, sans-serif; }
   #starting[hidden] { display: none; }
   #spin { width: 34px; height: 34px; border: 3px solid #2a3446; border-top-color: #e8c37a; border-radius: 50%; animation: spin 900ms linear infinite; }
@@ -157,7 +170,28 @@
   <input id="import-file" type="file" accept=".ps2" hidden>
 </div>
 <button id="exit-fullscreen" type="button">Exit fullscreen</button>
-<div id="overlay"><div id="panel"><p id="help" hidden></p><button id="start" disabled>Loading…</button></div></div>
+<div id="overlay"><div id="panel">
+  <h2>PS2 Web Recomp</h2>
+  <p id="help" hidden></p>
+  <div class="picker-box host-picker">
+    <div class="picker-row">
+      <span id="iso-label" class="picker-label"><strong>Disc:</strong> checking server disc…</span>
+      <button id="pick-iso" class="picker-btn" type="button" title="Use a local PS2 .iso/.bin/.img file directly from your computer">Choose ISO…</button>
+      <button id="clear-iso" class="picker-btn ghost" type="button" hidden>Reset</button>
+      <input id="iso-file" type="file" accept=".iso,.bin,.img" hidden>
+    </div>
+  </div>
+  <div class="picker-box host-picker">
+    <div class="picker-row">
+      <span id="patch-label" class="picker-label"><strong>Patch add-on:</strong> none (optional)</span>
+      <button id="pick-patch" class="picker-btn" type="button" title="Attach an optional PCSX2 .pnach or runtime patches .txt file">Add patch…</button>
+      <button id="clear-patch" class="picker-btn ghost" type="button" hidden>Clear</button>
+      <input id="patch-file" type="file" accept=".pnach,.txt" hidden>
+    </div>
+    <input id="patch-sections" class="picker-input" type="text" hidden placeholder="Optional [Section] names, comma-separated (leave blank for unsectioned lines)">
+  </div>
+  <button id="start" disabled>Loading…</button>
+</div></div>
 <div id="starting" hidden><div id="spin"></div><p>Starting the game…</p></div>
 <template id="engine">{{{ SCRIPT }}}</template>
 <script>
@@ -1219,14 +1253,16 @@ var Module = {
     Module.ENV.PS2_SCALE = scale;
     Module.addRunDependency('disc');
     Promise.all([fetch(Module.discUrl, { method: 'HEAD' }), chooseGpu().catch((e) => 'GPU check failed: ' + e)]).then(([r, gpu]) => {
-      Module.discSize = Number(r.headers.get('content-length')) || 0;
+      Module.serverDiscSize = Number(r.headers.get('content-length')) || 0;
+      if (!Module.discFile) Module.discSize = Module.serverDiscSize;
       Module.gpuInfo = gpu;
       if (Module.gpuHelp && !missing.length) {
         const help = document.getElementById('help');
         help.textContent = Module.gpuHelp;
         help.hidden = false;
       }
-      statusEl.textContent = (Module.discSize ? 'Disc ' + (Module.discSize / 1073741824).toFixed(2) + ' GB' : 'No disc image at ' + Module.discUrl) + ', ' + gpu;
+      refreshDiscLabel();
+      statusEl.textContent = (Module.discSize ? 'Disc ' + (Module.discSize / 1073741824).toFixed(2) + ' GB' : 'No server disc — pick a local ISO') + ', ' + gpu;
       Module.removeRunDependency('disc');
     });
   }],
@@ -1280,7 +1316,158 @@ if (guestRoom) {
   statusEl.textContent = 'Invited to room ' + guestRoom;
 }
 
+// Local ISO picker and optional patch add-on (.pnach / .txt)
+const panelEl = document.getElementById('panel');
+const isoLabel = document.getElementById('iso-label');
+const isoInput = document.getElementById('iso-file');
+const clearIsoBtn = document.getElementById('clear-iso');
+const patchLabel = document.getElementById('patch-label');
+const patchInput = document.getElementById('patch-file');
+const patchSectionsInput = document.getElementById('patch-sections');
+const clearPatchBtn = document.getElementById('clear-patch');
+let selectedPatchFile = null;
+let selectedPatchText = '';
+
+function formatSize(bytes) {
+  if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + ' GB';
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
+  return bytes + ' B';
+}
+function refreshDiscLabel() {
+  if (Module.discFile) {
+    isoLabel.innerHTML = '<strong>Local ISO:</strong> ' + Module.discFile.name + ' (' + formatSize(Module.discFile.size) + ')';
+    clearIsoBtn.hidden = false;
+  } else if (Module.serverDiscSize) {
+    isoLabel.innerHTML = '<strong>Server disc:</strong> ' + formatSize(Module.serverDiscSize);
+    clearIsoBtn.hidden = true;
+  } else {
+    isoLabel.innerHTML = '<strong>Disc:</strong> none on server — choose a local ISO';
+    clearIsoBtn.hidden = true;
+  }
+}
+function selectLocalIso(file) {
+  if (!file) return;
+  Module.discFile = file;
+  Module.discSize = file.size;
+  refreshDiscLabel();
+  if (Module.gpuInfo) statusEl.textContent = 'Local ISO ' + formatSize(file.size) + ', ' + Module.gpuInfo;
+}
+document.getElementById('pick-iso').addEventListener('click', () => isoInput.click());
+isoInput.addEventListener('change', () => {
+  if (isoInput.files[0]) selectLocalIso(isoInput.files[0]);
+  isoInput.value = '';
+});
+clearIsoBtn.addEventListener('click', () => {
+  Module.discFile = null;
+  Module.discSize = Module.serverDiscSize || 0;
+  refreshDiscLabel();
+});
+
+function parsePnachToRuntime(text, wantedSections) {
+  const sizes = { byte: 1, short: 2, word: 4, double: 8, beshort: 2, beword: 4, bedouble: 8 };
+  const extSizes = { 0: 1, 1: 2, 2: 4 };
+  const lines = [];
+  let section = null;
+  const wanted = new Set(wantedSections.map((s) => s.trim()).filter(Boolean));
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.split('//', 1)[0].trim();
+    if (!line) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      section = line.slice(1, -1).trim();
+      continue;
+    }
+    if (section !== null && !wanted.has(section)) continue;
+    if (!line.toLowerCase().startsWith('patch=')) continue;
+    const f = line.slice(6).split(',').map((x) => x.trim());
+    if (f.length !== 5 || f[1].toUpperCase() !== 'EE') continue;
+    const place = parseInt(f[0], 10);
+    let addr = parseInt(f[2], 16) >>> 0;
+    const kind = f[3].toLowerCase();
+    let val = BigInt('0x' + f[4]);
+    let size = 0;
+    if (kind === 'extended') {
+      size = extSizes[addr >>> 28] || 0;
+      if (!size) continue;
+      addr = addr & 0x0FFFFFFF;
+    } else if (sizes[kind]) {
+      size = sizes[kind];
+      if (kind.startsWith('be')) {
+        let swapped = 0n;
+        for (let b = 0; b < size; ++b) swapped = (swapped << 8n) | ((val >> BigInt(b * 8)) & 0xFFn);
+        val = swapped;
+      }
+    } else continue;
+    addr = addr & 0x1FFFFFFF;
+    const mask = (1n << BigInt(size * 8)) - 1n;
+    lines.push(place + ' ' + addr.toString(16).toUpperCase().padStart(8, '0') + ' ' + size + ' ' + (val & mask).toString(16).toUpperCase());
+  }
+  return lines;
+}
+function detectPnachSections(text) {
+  const out = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.split('//', 1)[0].trim();
+    if (line.startsWith('[') && line.endsWith(']')) {
+      const name = line.slice(1, -1).trim();
+      if (name && !out.includes(name)) out.push(name);
+    }
+  }
+  return out;
+}
+async function selectPatchFile(file) {
+  if (!file) return;
+  selectedPatchFile = file;
+  selectedPatchText = await file.text();
+  const isPnach = file.name.toLowerCase().endsWith('.pnach');
+  const secs = isPnach ? detectPnachSections(selectedPatchText) : [];
+  patchLabel.innerHTML = '<strong>Patch add-on:</strong> ' + file.name + (secs.length ? ' (' + secs.length + ' sections)' : '');
+  clearPatchBtn.hidden = false;
+  patchSectionsInput.hidden = !secs.length;
+  if (secs.length) patchSectionsInput.placeholder = 'Sections: ' + secs.slice(0, 4).join(', ');
+}
+document.getElementById('pick-patch').addEventListener('click', () => patchInput.click());
+patchInput.addEventListener('change', () => {
+  if (patchInput.files[0]) selectPatchFile(patchInput.files[0]);
+  patchInput.value = '';
+});
+clearPatchBtn.addEventListener('click', () => {
+  selectedPatchFile = null;
+  selectedPatchText = '';
+  patchLabel.innerHTML = '<strong>Patch add-on:</strong> none (optional)';
+  clearPatchBtn.hidden = true;
+  patchSectionsInput.hidden = true;
+  patchSectionsInput.value = '';
+});
+if (!guestRoom) {
+  panelEl.addEventListener('dragover', (e) => { e.preventDefault(); panelEl.classList.add('dragover'); });
+  panelEl.addEventListener('dragleave', () => panelEl.classList.remove('dragover'));
+  panelEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    panelEl.classList.remove('dragover');
+    for (const file of e.dataTransfer.files) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pnach') || lower.endsWith('.txt')) selectPatchFile(file);
+      else selectLocalIso(file);
+    }
+  });
+}
+
 document.getElementById('start').addEventListener('click', async () => {
+  if (!guestRoom && selectedPatchFile) {
+    try {
+      const isPnach = selectedPatchFile.name.toLowerCase().endsWith('.pnach');
+      const lines = isPnach
+        ? parsePnachToRuntime(selectedPatchText, patchSectionsInput.value.split(','))
+        : selectedPatchText.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+      if (lines.length) {
+        try { FS.mkdir('/user'); } catch (e) {}
+        FS.writeFile('/user/patches.txt', lines.join('\n') + '\n');
+        Module.arguments = Module.arguments.concat(['--patches', '/user/patches.txt']);
+      }
+    } catch (e) {
+      console.warn('optional patch failed:', e);
+    }
+  }
   document.getElementById('overlay').remove();
   if (guestRoom) {
     startGuest();

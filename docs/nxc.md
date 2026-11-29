@@ -116,14 +116,24 @@ whether the music, voices and streaming are the right ones.
 that lists the ports in `games/`, shows which have a native and a browser
 build, and takes a new disc through the same `port.sh` flow.
 
-- **Add disc...** picks an ISO, CHD, BIN/CUE, ZIP or 7z. The port name is
-  guessed from the file name and can be edited before building.
-- **Port / Build** runs the pipeline in the window and streams its output.
-  Clear "Also build the browser page" to pass `--native-only`.
-- **Play native** starts `ps2run.exe` with the disc, memory card and
-  `--window`; its log lands in `games/<name>/native.log`.
-- **Play in browser** starts `serve.py` on a free port, opens the page, and
-  **Stop server** shuts it down.
+- **Add disc...** picks an ISO, CHD, BIN/CUE, ZIP or 7z, previews its size and
+  `SYSTEM.CNF` `BOOT2` ID when readable, and suggests a port name.
+- **Optional patch add-on (.pnach / .txt)** attaches an optional PCSX2 `.pnach`
+  or runtime patch list (with automatic `[Section]` detection and enable/clear
+  controls). Enabled patches are forwarded to `port.sh` (`--pnach` /
+  `--pnach-section`) when building, and compiled to runtime patches for
+  **Play native** without needing a rebuild.
+- **Port / Build** runs the pipeline in the window and streams its output
+  (**Cancel** stops an active build). Clear "Also build the browser page" to
+  pass `--native-only`.
+- **Play native** starts `ps2run.exe` with the disc, memory card, optional
+  patches, and `--window`; its log lands in `games/<name>/native.log`.
+- **Play in browser** starts `serve.py` on a free port, forwards the launcher's
+  resolution/aspect/renderer settings to the browser URL, and **Stop server**
+  shuts it down. Clicking it while the same game is already served reopens the
+  browser URL.
+- **Web Hub** starts `serve.py --launcher` to browse and launch all built web
+  ports from one browser page.
 - **Tools → Settings...** (or Ctrl+,) sets fullscreen, widescreen 16:9 (with
   `patches.txt` when the port has one), internal resolution 1x-3x, window
   scale, edge smoothing, the software renderer, mute, single-threaded play
@@ -196,11 +206,22 @@ Controllers and rumble work through SDL.
 
 ## Play in the browser
 
+Single-game server:
+
 ```bat
 python scripts\serve.py build/web-nxc games/nxc/disc.iso --game games/nxc
 ```
 
-Open <http://localhost:8620/> in a Chromium browser with WebGPU. Add `?copy=1`
+Or launch the multi-game **Web Launcher Hub** (lists every `build/web-*` port):
+
+```bat
+python scripts\serve.py --launcher
+```
+
+Open <http://localhost:8620/> in a Chromium browser with WebGPU. On the Start
+panel you can also **Choose ISO…** (or drag-and-drop a local `.iso`) to play
+directly from a local disc image, and optionally attach a **`.pnach` / `.txt`
+patch add-on** (with section filtering) before clicking **Start**. Add `?copy=1`
 to force the 2D canvas presentation path, or `?nocard=1` to hide the memory
 card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
 
