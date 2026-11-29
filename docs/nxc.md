@@ -15,7 +15,8 @@ machine; do not publish them.
   dialogue).
 - The opening MPEG-2 movie through the IPU, with its subtitles and letterbox.
 - The in-game tutorial and battle map: unit panels, HP/MP/AP, action order,
-  cursor and the translated tutorial text.
+  cursor and the translated tutorial text. (The tutorial *page* itself still
+  stalls on an IPU decode; see Known issues.)
 - IOP reboot through `IOPRP270.IMG`, and all eleven shipped IOP modules load:
   `SIO2MAN`, `PADMAN`, `MCMAN`, `MCSERV`, `NGYCDVD`, `LIBSD`, `MODHSYN`,
   `MODMIDI`, `MODDELAY`, `NGYHSYN`, `NGYSND`.
@@ -177,14 +178,23 @@ card. The page needs `serve.py`'s COOP/COEP headers for `SharedArrayBuffer`.
   (0x10002010) while a BDEC command (`0x24020000`, non-intra) stalls at bit 115
   of a 32-byte feed, with IPU_CTRL `0x02600000` (picture type 2/P, `IVF=1`,
   `QST=1`). Ending the command by hand lets the game issue the next ones, but
-  the decode never completes, so the page never advances. The opening PSS movie
-  decodes, so this stream hits a case the IPU decoder still gets wrong.
-  The control/reset semantics now follow the hardware reference: a soft reset
-  keeps the format bits (IDP, AS, IVF, QST, MP1, PCT) and only drops the
-  command/FIFO state, the control write mask is `0x47F30000`, and the intra VLC
-  table 1 is selected only when `IVF` is set on an MPEG-2 stream. Those fixes
-  do not clear this stall; the remaining suspect is the macroblock bit boundary
-  for this inter block.
+  the decode never completes, so the page never advances.
+
+  The decode itself is now verified against the reference tables: the macroblock
+  header, `cbp=63` and blocks 0–2 all parse identically to PCSX2, and block 3
+  runs out of bits after 254 of the 256 that are buffered. The same bytes sit in
+  EE RAM at `0x013FFF20`–`0x013FFF40`, the stream continues at `0x013FFF40`, and
+  input DMA channel 4 is already finished there (`chcr=1`, `qwc=0`), so the
+  feed stops two qwords early rather than the decoder misreading. The remaining
+  work is the IPU↔DMAC demand handshake (or the interrupt that re-arms ch4), not
+  the VLC tables. `docs/ipu-tutorial-handoff.md` has the full evidence and the
+  next steps.
+
+  The control/reset semantics follow the hardware reference: a soft reset keeps
+  the format bits (IDP, AS, IVF, QST, MP1, PCT) and only drops the command/FIFO
+  state, the control write mask is `0x47F30000`, and the intra VLC table 1 is
+  selected only when `IVF` is set on an MPEG-2 stream. Those fixes did not clear
+  the stall.
 - **Video**: the opening movie and the tutorial video play in the windowed
   build. A headless frame capture (`--frames-dir`) is unreliable for them: the
   movie comes out black and the tutorial repeats one frame, so use the window

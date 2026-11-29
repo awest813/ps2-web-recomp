@@ -547,7 +547,21 @@ The repository contains only original/third-party code. The disc image, generate
 
 ## 11. Open questions / decisions
 
-1. **Target confirmation:** Windows native + Web, or Windows only?
-2. **Disc state:** Is the CHD already the TransGen Final-A patch, or do you also have the original Japanese ISO + patch? (The audit can verify after extraction.)
-3. **Toolchain preference:** MSYS2 CLANG64 (recommended, closest to upstream) vs Visual Studio/clang-cl vs WSL cross-compile?
-4. **Execution:** Do you want me to start with Phase 1 (convert the CHD, inventory the disc, run the first port), or keep this as a plan for now?
+Settled during bring-up:
+
+1. **Target:** Windows native + Web, both built from this kit with clang.
+2. **Disc:** the patched TransGen Final-A image (`SLPS_255.05`, ELF CRC32
+   `9536E111`, 2,229,305,344-byte ISO).
+3. **Toolchain:** MSYS2 CLANG64, Emscripten 6.0.11, wgpu-native 29.0.1.1 (GNU).
+
+Still open:
+
+4. **Tutorial page / IPU feed.** The page does not advance because a BDEC
+   command starves: the game stops feeding input DMA channel 4 two qwords before
+   the macroblock ends. The bitstream parse matches the reference, so the fix is
+   the IPU↔DMAC demand handshake (or the completion interrupt that re-arms the
+   channel). Evidence, reproduction and next steps are in
+   `docs/ipu-tutorial-handoff.md`.
+5. **Remaining play validation.** A full battle, the game's own save/load, and
+   whether music, voices and streaming are the right ones still need a
+   play-through rather than tooling.
