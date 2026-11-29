@@ -63,45 +63,29 @@ def write_ppf3(out_path: Path, writes: list[tuple[int, bytes]], description: str
     and splits runs into <= 255-byte PPF3 chunks. Returns (chunk_count, byte_count).
     """
     # Build merged byte intervals (later writes override earlier ones cleanly)
-    # Use a sorted map of byte runs for speed (handles multi-MB PPF3 base + small add-ons fast)
     if not writes:
         raise ValueError("No writes provided for PPF3 export")
 
-    # Sort while preserving order for identical offsets (Python sort is stable)
-    # For overlapping ranges, flatten into a dict of offset -> byte only when ranges overlap;
-    # first do a fast coalescing pass over ordered writes.
-    by_range: list[tuple[int, bytes]] = []
-    # Build exact byte map for regions that overlap, or stream non-overlapping runs directly
-    # Since TransGen PPF3 is ~2.6 MB total bytes, a simple bytearray/interval merge is super fast!
-    intervals: list[list] = []  # [start, bytearray]
-    for off, payload in writes:
-        if not payload:
-            continue
-        intervals.append([off, bytearray(payload)])
+    # Union the written ranges, then paint every write in its original order so
+    # later writes always win over earlier ones (base PPF -> battle -> hud -> polish).
+    import bisect
 
-    # Merge with later-wins semantics: sort by (start, original_index)
-    indexed = [(off, idx, buf) for idx, (off, buf) in enumerate(intervals)]
-    indexed.sort(key=lambda t: (t[0], t[1]))
-
-    # Sweep and resolve overlaps (higher original_index wins)
-    merged: list[tuple[int, bytearray]] = []
-    for off, idx, buf in indexed:
-        if not merged:
-            merged.append((off, bytearray(buf)))
-            continue
-        prev_off, prev_buf = merged[-1]
-        prev_end = prev_off + len(prev_buf)
-        if off <= prev_end:
-            # Overlap or contiguous: extend if needed
-            end = max(prev_end, off + len(buf))
-            if end > prev_end:
-                prev_buf.extend(b"\x00" * (end - prev_end))
-            # Overwrite with later write (note: if an earlier write started at same/earlier offset,
-            # this handles normal ordered layers like base PPF -> battle -> hud -> polish!)
-            rel = off - prev_off
-            prev_buf[rel : rel + len(buf)] = buf
+    spans = sorted((off, off + len(buf)) for off, buf in writes if buf)
+    union: list[list[int]] = []
+    for lo, hi in spans:
+        if union and lo <= union[-1][1]:
+            union[-1][1] = max(union[-1][1], hi)
         else:
-            merged.append((off, bytearray(buf)))
+            union.append([lo, hi])
+    starts = [u[0] for u in union]
+    bufs = [bytearray(u[1] - u[0]) for u in union]
+    for off, buf in writes:
+        if not buf:
+            continue
+        i = bisect.bisect_right(starts, off) - 1
+        rel = off - starts[i]
+        bufs[i][rel : rel + len(buf)] = buf
+    merged = [(starts[i], bufs[i]) for i in range(len(union))]
 
     desc_bytes = description.encode("ascii", errors="replace")[:50].ljust(50, b" ")
     out = bytearray()
