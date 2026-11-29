@@ -270,6 +270,29 @@ The window is DPI-aware on Windows, so a scaled desktop no longer stretches
 the picture, and the blit samples whole pixels where the scale is an integer,
 which keeps the game's bitmap font crisp.
 
+## Full English add-on patch (`scripts/nxc_en/`)
+
+TransGen Final-A translates story dialogue, tactical menus, and opening
+subtitles, but leaves 2D battle VS nameplates, battle attack/Special Move names,
+and 7 HUD graphics (`必殺`, `気絶`, `順番`, `行動`, `行動順`, `MP回復`, `HP回復`,
+`必殺ゲージFULL`) in Japanese. `scripts/nxc_en/` finishes translating all of
+them in-place (same ISO size, zero pointer shifts) with automatic byte-level
+backup and restore:
+
+```bat
+python scripts\nxc_en\apply_patch.py            # apply to games/nxc/disc.iso
+python scripts\nxc_en\apply_patch.py --restore  # revert bit-for-bit
+```
+
+- **Battle text (`DATA/BATTLE.BIN`)**: all **2,641** fixed 48-byte slots across
+  all **303** unit tables (**935** unique unit names, attacks, and Special
+  Moves) from `scripts/nxc_en/battle_strings.json`.
+- **HUD textures (`DATA/STATIC.FAC` + `DATA/BATTLE.BIN`)**: all **7** remaining
+  Japanese 4-bpp `P2IG` HUD textures redrawn in each texture's own CLUT palette
+  by `scripts/nxc_en/hud_textures.py`.
+- **ELF string (`SLPS_255.05`)**: fixes the remaining half-translated gold-steal
+  string (`@さらに%dGStole!` → `@Stole %dG more!`).
+
 ## Development notes
 
 `PS2_BUILD_TESTS=ON` builds the synthetic runtime tests on Windows and the seven C++ tests pass.

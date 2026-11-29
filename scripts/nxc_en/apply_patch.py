@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Reversible in-place English patcher for Namco x Capcom (TransGen Final-A) disc.iso.
+"""Reversible in-place Full English Patcher for Namco x Capcom (TransGen Final-A).
 
-Applies translated 2D battle VS nameplates & attack/special move names from
-battle_strings.json (plus optional stray-string fixes) in-place with zero ISO
-resizing, saving an exact byte-level restore backup automatically.
+Applies all three translation layers in-place with zero ISO resizing and an
+automatic byte-level restore backup:
+  1. Phase 2: All 2,641 2D battle VS nameplates, attack names & Special Moves
+     across 303 unit tables in DATA/BATTLE.BIN (from battle_strings.json).
+  2. Phase 3: All 7 remaining Japanese HUD P2IG textures in DATA/STATIC.FAC
+     (W_MOJI, MOJI_00) and DATA/BATTLE.BIN (B_25, B_26, BF_20, BF_21, BF_22).
+  3. Phase 4: The remaining half-translated gold-steal string in SLPS_255.05
+     ('%dGStole!  \\x1e@さらに%dGStole!  ' -> 'Stole %dG! \\x1e@Stole %dG more! ').
 
 Usage:
   python scripts/nxc_en/apply_patch.py [--iso path/to/disc.iso] [--dry-run]
@@ -19,20 +24,39 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import hud_textures  # noqa: E402
+
 SLOT_SIZE = 48
 MAX_UNIT_CHARS = 24
 MAX_MOVE_CHARS = 30
 
+# Phase 4: exact 30-byte ELF .rodata string replacement (SLPS_255.05 +0x250B50, ISO 0x2F0B50)
+ELF_PATCH_REL = 0x250B50
+ELF_PATCH_ISO = 320 * 2048 + ELF_PATCH_REL
+ELF_PATCH_OLD = "%dGStole!  \x1e@さらに%dGStole!  ".encode("cp932")
+ELF_PATCH_NEW = b"Stole %dG! \x1e@Stole %dG more!  "
+assert len(ELF_PATCH_OLD) == len(ELF_PATCH_NEW) == 30
 
-def apply_patches(iso_path: Path, strings_path: Path, backup_path: Path, dry_run: bool = False) -> int:
+
+def apply_patches(
+    iso_path: Path,
+    strings_path: Path,
+    backup_path: Path,
+    elf_path: Path | None = None,
+    dry_run: bool = False,
+    skip_hud: bool = False,
+) -> int:
     data = json.loads(strings_path.read_text(encoding="utf-8"))
     bb_off = int(data["meta"]["battle_iso_offset"])
     glossary: dict[str, str] = data["glossary"]
     units: list[dict] = data["units"]
 
-    writes: list[tuple[int, bytes, str, str]] = []
+    iso_writes: list[tuple[int, bytes, str]] = []
     warnings: list[str] = []
 
+    # Layer 1: Battle text slots (DATA/BATTLE.BIN)
+    battle_slots = 0
     for unit in units:
         u_off = bb_off + int(unit["battle_offset"])
         for slot in unit["slots"]:
@@ -43,14 +67,22 @@ def apply_patches(iso_path: Path, strings_path: Path, backup_path: Path, dry_run
             limit = MAX_UNIT_CHARS if slot["kind"] == "unit" else MAX_MOVE_CHARS
             if len(en) > limit:
                 warnings.append(f"  [width] {slot['kind']} {jp!r} -> {en!r} ({len(en)} > {limit} chars)")
-            try:
-                raw = en.encode("cp932")
-            except UnicodeEncodeError as err:
-                raise SystemExit(f"Cannot encode {en!r} to cp932: {err}")
+            raw = en.encode("cp932")
             if len(raw) >= SLOT_SIZE:
                 raise SystemExit(f"Translated string too long ({len(raw)} >= {SLOT_SIZE}): {en!r}")
             padded = raw + b"\x00" * (SLOT_SIZE - len(raw))
-            writes.append((u_off + int(slot["offset"]), padded, jp, en))
+            iso_writes.append((u_off + int(slot["offset"]), padded, f"battle:{jp}->{en}"))
+            battle_slots += 1
+
+    # Layer 2: HUD P2IG textures (DATA/STATIC.FAC + DATA/BATTLE.BIN)
+    hud_count = 0
+    if not skip_hud:
+        for abs_off, pix_bytes, name in hud_textures.build_hud_patches(iso_path):
+            iso_writes.append((abs_off, pix_bytes, f"hud:{name}"))
+            hud_count += 1
+
+    # Layer 3: Stray ELF .rodata string (SLPS_255.05 inside ISO + extracted ELF if present)
+    iso_writes.append((ELF_PATCH_ISO, ELF_PATCH_NEW, "elf:gold_steal"))
 
     for w in warnings[:20]:
         print(w)
@@ -58,34 +90,49 @@ def apply_patches(iso_path: Path, strings_path: Path, backup_path: Path, dry_run
         print(f"  ... and {len(warnings) - 20} more width warnings")
 
     if dry_run:
-        print(f"[dry-run] Would patch {len(writes)} slots in {iso_path}")
+        print(
+            f"[dry-run] Would patch {battle_slots} battle slots, {hud_count} HUD textures, "
+            f"and 1 ELF string in {iso_path}"
+        )
         return 0
 
-    if not writes:
-        print("No translated strings to apply yet.")
-        return 0
-
-    # Load existing backup if present so we always preserve original pre-patch bytes
     backup: dict[str, str] = {}
     if backup_path.exists():
         backup = json.loads(backup_path.read_text(encoding="utf-8"))
 
     with open(iso_path, "r+b") as f:
-        for abs_off, padded, _jp, _en in writes:
+        for abs_off, payload, _label in iso_writes:
             key = f"0x{abs_off:X}"
             if key not in backup:
                 f.seek(abs_off)
-                backup[key] = f.read(SLOT_SIZE).hex()
+                backup[key] = f.read(len(payload)).hex()
             f.seek(abs_off)
-            f.write(padded)
+            f.write(payload)
+
+    # Also patch extracted games/nxc/disc/SLPS_255.05 so native ps2run.exe gets the ELF string fix
+    elf_patched = False
+    if elf_path and elf_path.is_file():
+        with open(elf_path, "r+b") as ef:
+            ef.seek(ELF_PATCH_REL)
+            cur = ef.read(len(ELF_PATCH_NEW))
+            if cur in (ELF_PATCH_OLD, ELF_PATCH_NEW):
+                ef.seek(ELF_PATCH_REL)
+                ef.write(ELF_PATCH_NEW)
+                elf_patched = True
 
     backup_path.parent.mkdir(parents=True, exist_ok=True)
     backup_path.write_text(json.dumps(backup, indent=2) + "\n", encoding="utf-8")
-    print(f"Patched {len(writes)} battle text slots in {iso_path} (restore backup: {backup_path})")
+    print(
+        f"Applied full English patch to {iso_path}:\n"
+        f"  Battle text slots : {battle_slots}\n"
+        f"  HUD P2IG textures : {hud_count}\n"
+        f"  ELF string fix    : ISO + {'extracted ELF' if elf_patched else 'ISO only'}\n"
+        f"  Restore backup    : {backup_path}"
+    )
     return 0
 
 
-def restore_patches(iso_path: Path, backup_path: Path) -> int:
+def restore_patches(iso_path: Path, backup_path: Path, elf_path: Path | None = None) -> int:
     if not backup_path.exists():
         print(f"No backup found at {backup_path}")
         return 1
@@ -94,22 +141,32 @@ def restore_patches(iso_path: Path, backup_path: Path) -> int:
         for key, hex_bytes in backup.items():
             f.seek(int(key, 16))
             f.write(bytes.fromhex(hex_bytes))
-    print(f"Restored {len(backup)} original slots in {iso_path}")
+    if elf_path and elf_path.is_file():
+        with open(elf_path, "r+b") as ef:
+            ef.seek(ELF_PATCH_REL)
+            if ef.read(len(ELF_PATCH_NEW)) == ELF_PATCH_NEW:
+                ef.seek(ELF_PATCH_REL)
+                ef.write(ELF_PATCH_OLD)
+    print(f"Restored {len(backup)} original patch regions in {iso_path}")
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Apply or restore Namco x Capcom English battle text patches.")
+    parser = argparse.ArgumentParser(description="Apply or restore Namco x Capcom Full English patches.")
     parser.add_argument("--iso", type=Path, default=ROOT / "games" / "nxc" / "disc.iso")
+    parser.add_argument("--elf", type=Path, default=ROOT / "games" / "nxc" / "disc" / "SLPS_255.05")
     parser.add_argument("--strings", type=Path, default=HERE / "battle_strings.json")
     parser.add_argument("--backup", type=Path, default=ROOT / "games" / "nxc" / "nxc_en_backup.json")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--skip-hud", action="store_true")
     parser.add_argument("--restore", action="store_true")
     args = parser.parse_args()
 
     if args.restore:
-        return restore_patches(args.iso, args.backup)
-    return apply_patches(args.iso, args.strings, args.backup, dry_run=args.dry_run)
+        return restore_patches(args.iso, args.backup, elf_path=args.elf)
+    return apply_patches(
+        args.iso, args.strings, args.backup, elf_path=args.elf, dry_run=args.dry_run, skip_hud=args.skip_hud
+    )
 
 
 if __name__ == "__main__":
