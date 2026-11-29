@@ -306,7 +306,8 @@ python scripts\nxc_en\apply_patch.py --restore  # revert bit-for-bit
   `--base-ppf`, `--battle-en`, `--hud-en`, `--polish-en`, and `--widescreen` to
   build a new patched ISO (`--out-iso`) or export a standalone PPF 3.0 patch
   (`--export-ppf`). Also available in the desktop launcher under
-  **Tools → NxC ISO & PPF Patch Builder...**.
+  **Tools → NxC ISO & PPF Patch Builder...**. `python scripts/nxc_en/test_ppf3.py`
+  self-tests the PPF3 reader/writer, including patch-layer ordering.
 
 ## Development notes
 

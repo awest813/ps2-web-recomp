@@ -25,9 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import struct
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -108,20 +106,6 @@ def _battle_writes(strings_path: Path) -> list[tuple[int, bytes]]:
             if len(raw) >= SLOT_SIZE:
                 raise ValueError(f"Battle string too long: {en!r}")
             writes.append((u_off + int(slot["offset"]), raw + b"\x00" * (SLOT_SIZE - len(raw))))
-    return writes
-
-
-def _widescreen_writes(iso_path: Path, elf_iso_off: int, elf_size: int) -> list[tuple[int, bytes]]:
-    with open(iso_path, "rb") as f:
-        f.seek(elf_iso_off)
-        elf = f.read(elf_size)
-    loads = list(pnach_mod.segments(elf))
-    writes: list[tuple[int, bytes]] = []
-    for vaddr in WIDESCREEN_VADDRS:
-        for seg_vaddr, seg_off, seg_filesz, _ in loads:
-            if seg_vaddr <= vaddr and vaddr + 4 <= seg_vaddr + seg_filesz:
-                writes.append((elf_iso_off + seg_off + (vaddr - seg_vaddr), WIDESCREEN_VAL))
-                break
     return writes
 
 
